@@ -1,0 +1,766 @@
+# Technical design: ci-guard, a framework-independent CI usage guard
+
+Status: approved by the Solution Architect and the code reviewer. Ready for build tickets. This document ships no code.
+Ticket: #1. Decision record: [ADR-0001](../adr/0001-layered-ci-guard.md).
+
+## 1. Outcome and next action
+
+ci-guard packages a set of CI usage controls so that any GitHub project can use them.
+It has two products: a pair of GitHub JavaScript actions for the CI policy, and a Claude Code plugin for the agent rules.
+No part depends on an agent framework other than Claude Code itself.
+
+The design assumes the hardest case: a private repository on GitHub Free. There, GitHub cannot block a merge, because branch protection needs GitHub Pro.
+The Claude Code plugin blocks agent merges and agent writes to the default branch instead. Every agent merge needs a human menu approval.
+Nothing blocks a human who merges in the GitHub web UI.
+
+The review signal is a reviewer verdict that the plugin records itself. It needs no second GitHub account, no GitHub App and no new token.
+
+Next action: cut the build tickets in the order of ADR-0001 "Implementation". Build tasks T1 to T3 come first in the plugin build (section 18).
+
+The design went through four Solution Architect review rounds and one code review. The decisions those rounds produced are in section 17.
+
+## 2. Glossary
+
+| Term | Meaning in this document |
+|------|--------------------------|
+| Consumer repository | A repository that uses ci-guard. |
+| Guard action | The JavaScript action `actions/guard` in this repository. It classifies the change, checks the budget and tests the policy, in one job. |
+| Summary action | The JavaScript action `actions/summary`. It runs in the `ci-ok` job and fails when a required job did not succeed. |
+| Plugin | The Claude Code plugin in `plugin/` of this repository. It holds the hooks, the approval skill and a default reviewer agent. |
+| Config file | `.github/ci-guard.json` in the consumer repository. One file holds the policy and the budget. |
+| Change class | A named set of path globs and the jobs a change in those paths needs, for example `docs-only` or `full`. |
+| Fast tier, heavy tier | Two job groups from the config file. Draft PRs run the fast tier only. |
+| Included usage | The monthly Actions compute that the GitHub Free plan includes. GitHub now states it in US dollars. |
+| Reviewer agent | A Claude Code subagent whose `subagent_type` is in `review.agent_types`. |
+| Verdict record | A file that the plugin writes from a reviewer agent's result. It holds `APPROVED` or `CHANGES_REQUESTED` for one PR head SHA. It is the review signal. |
+| Nonce | A fresh random value that the plugin puts in a reviewer prompt. A verdict counts only when it repeats that value. |
+| Approval record | A file that the plugin writes only after a human selects `Approve` in Claude Code's question menu. |
+| Guarded repository | A repository whose base branch holds a valid config file, or that the plugin has seen guarded before (section 10.2). |
+| Head SHA | The commit SHA at the tip of the PR branch, as the GitHub API reports it. |
+| Backstop | A control that reads command text. It lowers risk but cannot see every spelling. Hooks and the model's tools run as one user on one disk, so no command-text check is a proof. |
+| Rule ids | B (budget guard), D (default-branch and write guard), E1 to E5 (agent working rules), R1 (reviewer waits for green), M (merge gate), P1 (policy test), P2 (protected files), MCP (MCP gate). Build tasks use T1 to T7. |
+
+## 3. Context and decisions
+
+ci-guard is derived from an earlier implementation. That implementation split the controls between a consumer repository (the CI policy and a pre-push hook) and the hooks of one agent framework. A project without that framework got none of the agent rules. ci-guard moves the logic and the behaviour test cases into one framework-independent repository.
+
+These decisions are final. Section 17 records how the review rounds produced them.
+
+| Decision | Value | Effect on this design |
+|----------|-------|-----------------------|
+| GitHub Pro for branch protection | Not assumed | No server-side merge block. Section 8 states what enforces merges instead. |
+| Fine-grained token for the billing API | Not assumed | No billing API. Usage comes from the Actions API only (section 7.4). |
+| Budget | The Free plan included usage, account-wide, as a config value | Default `amount_usd: 12`, equal to 2,000 Linux 2-core minutes (section 6). |
+| Other private repositories that use Actions | Expected | `budget.repos` lists them. CI keeps a configurable reserve for the repositories it cannot see (section 7.4). |
+| Warn and block thresholds | 80 and 90 percent | Config values. |
+| Over the block line in CI | `ci-ok` does not fail | Heavy jobs are skipped with a clear warning only (section 7.4). |
+| Managed settings | Not used | P2 protects the settings files as a backstop (section 10.6). |
+| Agent framework dependency | None | No adapter and no dual approval. The hook-skip hardening is plugin rule E5. |
+| Review signal | A verdict that the plugin records from the reviewer agent | No second GitHub account and no GitHub App (section 10.4). |
+| Overrides | None that the model can type | Every exception is a human menu selection, recorded by a plugin hook. |
+| Future form | A reusable Claude Code skill | The plugin is the package. Its skill and hooks install with one command. |
+
+## 4. Goals and non-goals
+
+Goals:
+
+1. Put each rule in the lowest layer that can enforce it. Use GitHub as the single source of truth.
+2. Work for any GitHub repository, with no agent-framework file or hook.
+3. Enforce every agent rule with a hook. Keep no rule as advice only.
+4. State what each layer cannot enforce.
+5. Reuse the tested logic and behaviour cases of the earlier implementation.
+
+Non-goals:
+
+- Other CI providers. The actions and the usage reader are GitHub-specific.
+- A server-side merge block. It needs GitHub Pro on a private repository.
+- Agents other than Claude Code. The plugin uses Claude Code hooks only.
+- A billing total. The usage reader estimates included usage from job times (section 7.4).
+
+## 5. Layer model
+
+| Layer | Enforces | Mechanism | Standard | Cannot enforce |
+|-------|----------|-----------|----------|----------------|
+| L0 Provider limit | Spend never exceeds the plan | GitHub blocks Actions when the Free plan included usage is spent and no payment method exists | [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) | Waste before the limit. CI stops for everyone at the limit. |
+| L1 CI policy | Cancel superseded runs, docs-only runs lint, drafts run the fast tier, heavy jobs on ready PRs, policy test, `ci-ok` summary, budget pre-check | Guard action and summary action, called from the consumer workflow | [Concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency), [job-level skip](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks), [JavaScript actions](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax) | A PR that edits the workflow and the policy test together. A merge (L2 is absent). |
+| L2 Server-side merge block | No merge unless `ci-ok` passed on the final head | Branch protection | [GitHub plans](https://docs.github.com/en/get-started/learning-about-github/githubs-plans) | Not available on a private repository without GitHub Pro. |
+| L3 Git hook | Local checks before push | The consumer repository's `pre-push` hook | [githooks](https://git-scm.com/docs/githooks) | A push with `--no-verify`. A clone with no hook installed. |
+| L4 Agent rules | Draft PRs, ready after an approved review, one push per review round, approvals for re-runs and throwaway runs, reviewer waits for green fast tier, recorded reviewer verdict, merge gate, no agent write to the default branch, protected files, no hook skip | Claude Code plugin hooks | [Claude Code hooks](https://code.claude.com/docs/en/hooks), [plugins](https://code.claude.com/docs/en/plugins-reference) | Any action outside Claude Code: the web UI, a terminal, a script. |
+
+## 6. L0: provider limit
+
+- The GitHub Free plan includes "$12 USD of included compute usage per month" for private repositories. The included usage "is expressed as a monetary amount, not a quantity of minutes". Source: [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) and [included usage](https://docs.github.com/en/billing/reference/product-usage-included).
+- The Linux 2-core price is $0.006 a minute, so $12 equals 2,000 Linux minutes. Windows 2-core is $0.010 and macOS is $0.062. Source: [runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing).
+- The docs disagree with each other. The [plans FAQ](https://docs.github.com/en/get-started/learning-about-github/faq-about-changes-to-githubs-plans) still says "2,000 Actions minutes for private repositories". This design follows the billing pages and keeps the value in config.
+- GitHub rounds each job up: "GitHub rounds the minutes and partial minutes each job uses up to the nearest whole minute" ([runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing)). So each extra job costs at least one minute. The guard action therefore does three tasks in one job.
+- Standard runners in public repositories and self-hosted runners do not reduce the included usage ([GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)).
+- With no payment method, "usage is blocked once you consume the included compute usage" (same source). This is the hard stop. It applies to the whole account, not to one repository.
+- The included usage is account-wide. A repository-level reader sees only its own repository. Section 7.4 states this limit.
+
+An account with no payment method has L0 active. An owner who adds a payment method must set a budget in the same step and change `budget.amount_usd` to match.
+
+## 7. L1: CI policy actions
+
+### 7.1 Components
+
+| Component | Path | Runs in | Does |
+|-----------|------|---------|------|
+| Guard action | `actions/guard/action.yml` (`runs.using: node24`) | Consumer job `guard` | Validates the config file. Classifies the change. Computes the jobs to run for this event. Reads usage and applies the budget pre-check. Runs the policy test (P1). |
+| Summary action | `actions/summary/action.yml` (`runs.using: node24`) | Consumer job `ci-ok` | Fails when the guard failed, or when a required job did not conclude `success`. |
+| Core library | `src/core/` | Both actions and the plugin | Config schema, glob evaluation, classification, usage reading, workflow policy rules. One implementation for CI and for the plugin. The GitHub HTTP client is an injected port, so core tests use recorded fixtures without network stubs. |
+| Config schema | `schema/ci-guard.schema.json` (JSON Schema 2020-12) | Both actions and the plugin | Rejects an invalid config file. |
+
+Node 24 is the only runtime choice. GitHub removed Node 20 from Actions runners on 2026-09-23 ([changelog](https://github.blog/changelog/2026-09-23-node-20-is-no-longer-available-in-github-actions/)).
+
+ADR-0001 records why these are actions and not a reusable workflow.
+
+### 7.2 Config file
+
+The consumer repository holds `.github/ci-guard.json`. CI reads it from the checked-out head. The plugin reads it from the PR base branch through the contents API, as data. No gate reads it from the working tree.
+
+An example for a Node monorepo:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/OmarElaraby26/ci-guard/<sha>/schema/ci-guard.schema.json",
+  "version": 1,
+  "workflow": { "file": ".github/workflows/ci.yml", "name": "CI", "guard_job": "guard", "summary_job": "ci-ok" },
+  "jobs": ["lint", "typecheck", "test", "build", "audit", "integration", "e2e"],
+  "classes": [
+    { "name": "manifest", "additive": true,
+      "globs": ["package.json", "package-lock.json", "**/package.json"], "jobs": ["audit"] },
+    { "name": "docs-only",
+      "globs": ["**/*.md", "docs/**", ".github/pull_request_template.md"],
+      "not_globs": ["docs/fixtures/**"],
+      "jobs": ["lint"] }
+  ],
+  "default_class": { "name": "full", "jobs": ["lint", "typecheck", "test", "build", "integration", "e2e"] },
+  "tiers": {
+    "fast": ["lint", "typecheck", "test", "build", "audit"],
+    "heavy": ["integration", "e2e"]
+  },
+  "max_timeout_minutes": 60,
+  "require_sha_pins": true,
+  "protected_files": [".github/workflows/**", ".github/actions/**", ".github/ci-guard.json", ".husky/**"],
+  "budget": {
+    "amount_usd": 12,
+    "warn_pct": 80,
+    "block_pct": 90,
+    "period": "calendar-month-utc",
+    "repos": ["example-org/app", "example-org/lib"],
+    "ci_reserve_usd": 1.2,
+    "prices_usd_per_minute": { "linux": 0.006, "windows": 0.010, "macos": 0.062, "self-hosted": 0 },
+    "ci_deadline_seconds": 30,
+    "plugin_deadline_seconds": 60,
+    "plugin_cache_ttl_seconds": 600,
+    "plugin_stale_max_age_seconds": 3600
+  },
+  "review": { "post_comment": true, "pending_timeout_minutes": 60 },
+  "throwaway_branch_globs": ["ci/*"],
+  "allowed_labels": [],
+  "approvals": { "expiry_hours": 4 }
+}
+```
+
+Schema rules that the validator enforces:
+
+- Every job in `classes`, `default_class` and `tiers` is in `jobs`. Every job in `jobs` is in exactly one tier.
+- Glob subset: `*` matches inside one path segment, `**/` matches zero or more directories, a bare `**` matches anything, and everything else is literal.
+- `budget.warn_pct` is lower than `budget.block_pct`. Both are between 1 and 100.
+- `budget.ci_reserve_usd` is lower than `budget.amount_usd`.
+- `review.agent_types` is optional. Its default is the reviewer agent that the plugin ships (`plugin/agents/reviewer.md`). A consumer that sets its own reviewer types must also list their definition files in `review.agent_definitions`.
+- `protected_files` includes the config file and every path in `review.agent_definitions`.
+- Unknown keys fail validation. A typo cannot turn a rule off.
+
+Classification of one changed path:
+
+1. Add every `additive` class whose globs match and whose `not_globs` do not match.
+2. Add the first non-additive class that matches. If none matches, add `default_class`.
+3. A renamed file counts on its old path and its new path.
+
+The needed jobs are the union of the jobs of every class that any changed path added. An empty file list means `default_class`. Unlisted paths therefore run the full set.
+
+### 7.3 Consumer workflow
+
+The consumer keeps its own `ci.yml`. It keeps its job steps, runners and concurrency. ci-guard adds one job at the start and one at the end. Each other job gets one `needs` entry and one `if` line.
+
+```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.guard.outputs.jobs }}
+      required: ${{ steps.guard.outputs.required }}
+    steps:
+      - uses: actions/checkout@<sha> # v4
+        with: { fetch-depth: 2, persist-credentials: false }
+      - id: guard
+        uses: OmarElaraby26/ci-guard/actions/guard@<sha> # v0.1.0
+
+  test:
+    needs: guard
+    if: contains(fromJSON(needs.guard.outputs.jobs), 'test')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps: [ ... ]
+
+  ci-ok:
+    if: always()
+    needs: [guard, lint, typecheck, test, ...every job...]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: OmarElaraby26/ci-guard/actions/summary@<sha> # v0.1.0
+        with:
+          needs: ${{ toJSON(needs) }}
+          required: ${{ needs.guard.outputs.required }}
+```
+
+Standards behind each part:
+
+- The concurrency group is GitHub's documented form. It cancels runs on `pull_request` events only, because `github.run_id` is unique on a push ([concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)).
+- A job skipped by `if` reports success. A workflow skipped by a `paths` filter leaves required checks pending ([required status checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)). So ci-guard skips jobs, never workflows.
+- `contains(fromJSON(x), 'item')` tests an array member ([expressions](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions)).
+- `needs.<job_id>.result` is `success`, `failure`, `cancelled` or `skipped` ([contexts](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)).
+- Actions are pinned to a commit SHA ([secure use](https://docs.github.com/en/actions/reference/security/secure-use)).
+- A job without `timeout-minutes` can run for 360 minutes ([workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)). P1 rule 6 requires a lower limit.
+
+### 7.4 Guard action
+
+Inputs (all optional):
+
+| Input | Default | Use |
+|-------|---------|-----|
+| `config` | `.github/ci-guard.json` | Path of the config file in the checkout |
+| `token` | `${{ github.token }}` | Token for the Actions API. The caller grants `actions: read`. |
+
+Outputs:
+
+| Output | Value |
+|--------|-------|
+| `jobs` | JSON array of the job ids to run for this event |
+| `required` | JSON array of the job ids that must conclude `success` for `ci-ok` to pass |
+| `classes` | JSON array of the change classes |
+| `budget_state` | `ok`, `warn`, `block` or `unknown` |
+| `budget_skipped` | JSON array of the heavy jobs that the budget pre-check removed, or `[]` |
+| `usage_usd` | Estimated usage this period, or empty when unknown |
+
+Permissions: `contents: read` and `actions: read`. The action writes nothing to GitHub. The `GITHUB_TOKEN` is "limited to the repository that contains your workflow" ([GITHUB_TOKEN](https://docs.github.com/en/actions/concepts/security/github_token)). Callers can only lower its permissions.
+
+Steps inside the one job:
+
+1. Validate the config file against the schema. An invalid file fails the job, and `ci-ok` then fails.
+2. Changed files. On `pull_request`, run `git diff --name-only --no-renames HEAD^1 HEAD` on the merge commit. `--no-renames` lists a rename as a delete of the old path and an add of the new path. On `push`, `workflow_dispatch` and `schedule`, skip classification and select every job.
+3. Event rule:
+   - `push`, `workflow_dispatch`, `schedule`: `jobs` and `required` are every job in `jobs`.
+   - `pull_request`, draft: `jobs` and `required` are the needed jobs of the classes that are in `tiers.fast`.
+   - `pull_request`, not draft: `jobs` and `required` are every needed job of the classes.
+4. Budget pre-check, for pushes and for pull requests that are not drafts. A draft runs no heavy job, so the action skips the read:
+   - Read usage for this repository with the rules below. Compare it with `amount_usd - ci_reserve_usd`.
+   - At or above `warn_pct`: write a warning annotation with the figure.
+   - At or above `block_pct`, on a `pull_request` event: remove the heavy-tier jobs from `jobs` and from `required`, and list them in `budget_skipped`. Write a warning annotation: "heavy tier skipped: CI budget at N percent". `ci-ok` does not fail. A push to the default branch keeps every job, so the default branch keeps full coverage.
+   - Effect on an agent merge: gate M (section 10.3) still requires every class job to succeed on the head. Rule B also blocks a merge at `block_pct`. An agent merge over the block line therefore needs three menu approvals: `push-over-budget`, `merge-without-ci` and `merge`.
+   - Effect on a human merge, accepted residual: `ci-ok` is green with the heavy tier skipped. A human can merge such a PR in the web UI, and nothing blocks it.
+   - Unknown usage (API error or deadline): write a warning annotation and run every job. L0 is the hard stop, so a failed read must not stop CI.
+5. Policy test P1 (section 7.6). A violation fails the job.
+
+Usage reading, shared with the plugin:
+
+- Period: the UTC calendar month (`calendar-month-utc`), per [billing cycles](https://docs.github.com/en/billing/concepts/billing-cycles).
+- List runs with `GET /repos/{owner}/{repo}/actions/runs?created=>=<period start>`, every page.
+- For each run, list jobs with `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=all`. `filter=all` returns every attempt ([workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs)).
+- For each job with `started_at` and `completed_at`: minutes = `ceil((completed_at - started_at) / 60 s)`. Cost = minutes times the price of the runner class.
+- Runner class from `labels`: a `self-hosted` label is `self-hosted`. Otherwise a label that starts with `ubuntu` is `linux`, `windows` is `windows`, and `macos` is `macos`. An unknown label counts as the highest configured price and the reader reports it. This errs high.
+- In-flight jobs do not count. The figure lags by the running jobs.
+- Cache: a completed run attempt never changes, so its cost is cached by `run_id` and `run_attempt`. In the plugin the cache is one file per run attempt under `${CLAUDE_PLUGIN_DATA}`.
+- CI cache: the guard action uses `@actions/cache`, key `ci-guard-usage-<YYYY-MM>-<run_id>`, restore prefix `ci-guard-usage-<YYYY-MM>-`. A prefix restore returns one entry, the newest. So each saved entry is cumulative: it holds every completed run attempt known so far this month, not only the current run.
+- Deadline: one shared time limit for the whole read. In CI it is `budget.ci_deadline_seconds` (30), so the guard job stays inside one billed minute. In the plugin it is `budget.plugin_deadline_seconds` (60). When it ends, the cached progress stays and the reading is `unknown`.
+- Rate limit: `GITHUB_TOKEN` has "1,000 requests per hour per repository" ([REST rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)). A cold read costs one request per run plus one per job page. The cache keeps later reads small.
+- The `/timing` endpoint is not used. Its page says "This endpoint is in the process of closing down" ([workflow runs](https://docs.github.com/en/rest/actions/workflow-runs)).
+
+Endpoint permission evidence: the fine-grained token page lists the run-list and job-list endpoints under "Actions" repository permission (read). The installation-token page lists them for GitHub App installation tokens, and `GITHUB_TOKEN` is an installation token ([permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens), [installation tokens](https://docs.github.com/en/rest/authentication/endpoints-available-for-github-app-installation-access-tokens)). No sentence maps `actions: read` to these endpoints by name. Build task T4 proves it with a live run.
+
+Accuracy limits:
+
+- The reader is an estimate, not a billing total. It uses GitHub's own round-up rule and published prices.
+- Per repository: in CI, the token reads only its own repository. The included usage is account-wide. Other private repositories spend from the same amount and stay invisible to CI. CI therefore compares its own usage with `amount_usd - ci_reserve_usd`. The example reserve is 10 percent. The plugin reads every repository in `budget.repos` with the user's `gh` login and compares the sum with the full `amount_usd`. It still misses repositories that are not listed.
+- Storage: artifact storage has its own quota and is not counted.
+- The `actions/cache` scope rules limit reuse. A PR run can restore caches from its base branch. A cache saved by a PR run is visible to that PR only. A cold PR read is therefore slower, not wrong.
+
+### 7.5 Summary action
+
+Inputs: `needs` (the `toJSON(needs)` text) and `required` (the guard output). It fails when:
+
+- the guard job result is not `success`, or
+- any job in `needs` concluded `failure` or `cancelled`, or
+- any job in `required` did not conclude `success`. A required job that was `skipped` fails the summary. The guard knows which jobs the event requires, so a wrong skip is visible.
+
+A job in `budget_skipped` is not in `required`, so it does not fail the summary. The summary repeats the warning with the job names. The summary needs no token and no permissions.
+
+### 7.6 Policy test P1
+
+The guard action parses the consumer workflows with the maintained `yaml` npm package, bundled into the action. It does not use a hand-written YAML parser. The rules:
+
+1. `on.pull_request.types` includes `opened`, `synchronize`, `reopened` and `ready_for_review`.
+2. Top-level `concurrency` uses `github.head_ref || github.run_id` in its group. `cancel-in-progress` is true only for `pull_request`.
+3. The guard job exists, uses the guard action pinned to a 40-character SHA, and checks out with `fetch-depth` 2 or more.
+4. Every job other than the guard and the summary has `needs` that includes the guard. Its `if` is exactly `contains(fromJSON(needs.guard.outputs.jobs), '<own job id>')`.
+5. The summary job runs with `if: always()`, needs every other job, uses the summary action pinned to a SHA, and passes `toJSON(needs)` and the guard's `required` output.
+6. Every job in every workflow file sets `timeout-minutes` at or below `max_timeout_minutes`.
+7. The set of workflow jobs, without the guard and the summary, equals `jobs` in the config file.
+8. Every local `uses: ./<path>` in any workflow matches a glob in `protected_files`.
+9. When `require_sha_pins` is true, every remote `uses:` names a 40-character commit SHA.
+10. `protected_files` includes the config file, every workflow file and every local action path.
+
+Tests of the test: one fixture per rule holds a weakened workflow. The suite asserts that the checker reports exactly that rule. A valid fixture passes.
+
+Limit: a PR can change the workflow, the config and the action pin together. CI then runs the PR's own rules. L4 P2 and the merge gate cover that case (section 10).
+
+## 8. L2: server-side merge block (not available)
+
+- Branch protection on a private repository needs GitHub Pro. The plans page lists "Protected branches" under Pro's tools "in private repositories" ([GitHub plans](https://docs.github.com/en/get-started/learning-about-github/githubs-plans)). During design, a private repository on GitHub Free returned HTTP 403 for the branch protection and rulesets APIs.
+- So GitHub cannot block a merge on such a repository. No ci-guard component changes that.
+- What enforces merges instead:
+  1. The plugin merge gate (section 10.3, gate M). It blocks an agent merge in Claude Code unless `ci-ok` passed on the head, the change class check passed against the base config, a recorded reviewer verdict approved the head, and a human approved this merge in the question menu.
+  2. The human approval itself. Every agent merge needs a `merge` approval record for the PR and its head SHA.
+  3. Rule D (section 10.3). It blocks every agent write to the default branch, so an agent cannot go around the PR path.
+- What stays unenforceable: a human who merges in the GitHub web UI, or with `gh` in a terminal outside Claude Code. The default branch run after the merge still runs every job, so a bad merge shows red on the default branch.
+- `ci-ok` stays the single summary check. An owner who later gets GitHub Pro, or makes the repository public, marks `ci-ok` as a required check. No ci-guard change is needed.
+- A green `ci-ok` does not prove that the heavy tier ran. Over the block line it passes with the heavy tier skipped. So a human web merge, and a required `ci-ok` check in the future, both accept a PR whose heavy jobs did not run. This is an accepted residual of the warn-only decision.
+
+## 9. L3: git pre-push hook (guidance)
+
+ci-guard ships guidance in `docs/pre-push.md`, not a hook. The consumer chooses its tool.
+
+- Git runs `pre-push` for every `git push`. "If this hook exits with a non-zero status, git push will abort" ([githooks](https://git-scm.com/docs/githooks)).
+- Supported installers: Husky for Node projects, the pre-commit framework with `stages: [pre-push]`, Lefthook, or a committed hooks directory with `core.hooksPath`.
+- Run the fast checks that CI runs on drafts: lint, typecheck and changed-scope unit tests. CI stays the source of truth.
+- List the hook files in `protected_files`.
+- Limits: `--no-verify` skips the hook completely ([git push](https://git-scm.com/docs/git-push)). A clone where the hook is not installed runs no check. The plugin blocks the agent's skip forms (rule E5): `--no-verify`, `HUSKY=0`, and changes to `core.hooksPath`. A human can still skip.
+
+## 10. L4: Claude Code plugin
+
+### 10.1 Package
+
+```
+.claude-plugin/marketplace.json   marketplace "ci-guard", one plugin entry
+plugin/.claude-plugin/plugin.json manifest: name "ci-guard", version
+plugin/hooks/hooks.json           hook wiring (section 10.2)
+plugin/hooks/run.sh               POSIX wrapper: checks for node and gh, then runs the entrypoint
+plugin/skills/approve/SKILL.md    /ci-guard:approve, disable-model-invocation: true
+plugin/agents/reviewer.md         default reviewer agent (review.agent_types default)
+plugin/dist/                      bundled entrypoints, built from src/plugin and src/core
+```
+
+- Manifest and layout follow [plugins reference](https://code.claude.com/docs/en/plugins-reference). Hook commands use `${CLAUDE_PLUGIN_ROOT}`.
+- State lives in `${CLAUDE_PLUGIN_DATA}`, which is "kept across plugin updates" (same source). State never goes in `${CLAUDE_PLUGIN_ROOT}`, which "changes when the plugin updates".
+- Install: `claude plugin marketplace add OmarElaraby26/ci-guard`, then `claude plugin install ci-guard@ci-guard` ([plugin marketplaces](https://code.claude.com/docs/en/plugin-marketplaces)). A consumer repository enables it for every session in its `.claude/settings.json` with `extraKnownMarketplaces` and `enabledPlugins`.
+- Prerequisites: `node` 24 and `gh` logged in with read access to the consumer repository. No other token. The `gh` login is the user's own.
+
+### 10.2 Hook list
+
+| Event | Matcher | Entrypoint | Rules |
+|-------|---------|------------|-------|
+| PreToolUse | `Bash` | `bash-gate` | B, D, E1, E2, E3 (record), E4, E5, M, P2 (Bash writes) |
+| PreToolUse | `Edit\|Write\|MultiEdit\|NotebookEdit` | `edit-gate` | P2 protected files, plugin install folder and plugin state |
+| PreToolUse | `Agent\|Task` | `review-gate` | R1, then the reviewer call rewrite (section 10.4) |
+| PreToolUse | `mcp__.*` | `mcp-gate` | MCP: denies GitHub MCP tools that are not on the read allow list |
+| PostToolUse | `Agent\|Task` | `review-recorder` | Writes verdict records (section 10.4) |
+| PostToolUse | `AskUserQuestion` | `approval-recorder` | Writes approval records |
+| PostToolUse | `Bash` | `bash-post` | E3 settlement, end of `workflow-change` records on merge |
+| PostToolUseFailure | `Bash` | `bash-post` | E3 settlement after a failed call |
+| PostToolUseFailure | `Agent\|Task` | `review-recorder` | Marks a pending review used after a failed reviewer run |
+
+- A matcher that is a plain name or a `|` list matches exactly. Other text is an unanchored JavaScript regular expression ([hooks](https://code.claude.com/docs/en/hooks)).
+- A PreToolUse hook blocks with `permissionDecision: "deny"` and a reason. "deny > defer > ask > allow" when hooks disagree (same source).
+- `PostToolUseFailure` exists and adds `error`, `is_interrupt` and `duration_ms` (same source).
+- Fail closed: a hook that exits with a code other than 0 or 2 is a non-blocking error in Claude Code. Each entrypoint therefore catches every error. For a call that matches a guarded action, it returns `deny` with the error. For any other call, it returns allow. `run.sh` exits 2 when `node` is missing, so a missing runtime blocks Bash instead of failing open. Build task T7 checks whether the per-hook `onFailure: "block"` field gives the same result without relying on the catch-all alone.
+- Fast path: `bash-gate` first tests the raw command for `git`, `gh`, `curl`, `wget` and write operators. It exits before any API call for other commands.
+- Target repository: from `--repo` or `-R` when present. Otherwise from git, using the payload `cwd`, each leading `cd`, and each `-C`. Git resolves the repository, not free text.
+- Opt-in, fail closed after opt-in:
+  - A repository becomes guarded when the plugin first reads a valid config file on its default branch. The plugin then records the repository in `${CLAUDE_PLUGIN_DATA}/guarded.json`.
+  - A repository is also guarded when its committed `.claude/settings.json` enables the plugin.
+  - A guarded repository whose default branch has no config file, or an invalid one, fails closed for every guarded action. Only a `remove-guard` menu approval ends the guard. So a deleted config never turns the gates off silently.
+  - A repository that was never guarded and has no config file is not guarded. The hook prints one notice per session.
+  - When the API cannot be reached for a repository that is not in `guarded.json`, the plugin cannot tell whether it is guarded. It denies the guarded actions with a notice. Those actions need the network anyway, so the cost is small.
+- Command parsing uses a maintained shell tokenizer (candidate: the `shell-quote` npm package), not regular expressions. It splits simple commands, removes quoted data, and recurses into every `sh -c`, `bash -c` and `eval` body.
+
+### 10.3 Rules
+
+Each rule is a hook decision. Every exception is an approval record (section 10.5).
+
+| Id | Rule | Blocks | Exception action |
+|----|------|--------|------------------|
+| B | Budget guard | Routine actions (`git push`, `gh pr create`, `gh pr ready`, `gh pr reopen`, merge) at or above `block_pct`. Warns at or above `warn_pct`. Unknown usage: the last reading younger than `plugin_stale_max_age_seconds`, else allow with a warning. | `push-over-budget` |
+| D | No agent write to the default branch, and GitHub writes are default-deny | In a guarded repository: every `gh` write subcommand, REST call with a method other than GET, and GraphQL mutation that is not on the allow list, and every `git push` whose destinations the gate cannot list or that can reach the default branch. Details in "Rule D" below. The gate M merge is the one permitted write to the default branch. This also stops an agent from deleting or changing `.github/ci-guard.json` on the base. | None. The owner writes to the default branch directly. |
+| E1 | PRs open as drafts | `gh pr create` without `--draft` or `-d`. REST `POST .../pulls` without `draft: true`. GraphQL `createPullRequest` without `isDraft: true`. | `create-non-draft` |
+| E2 | Ready only after an approved review on the head | `gh pr ready` (not `--undo`) and GraphQL `markPullRequestReadyForReview`. REST has no ready endpoint, and rule D denies `PATCH .../pulls/{n}`. Allows only when the review signal (10.4) holds for the live head SHA. | `ready-without-review` |
+| E3 | One push per review round | After the first review verdict, a second push before a new verdict. | `push-extra-round` |
+| E4 | Approval for re-runs, dispatches and throwaway runs | `gh run rerun` (with or without `--failed`), REST `/rerun`, `/rerun-failed-jobs`, `/jobs/{id}/rerun`, `gh workflow run`, REST `/dispatches`, and a push whose destination ref matches `throwaway_branch_globs`, at any usage. | `rerun`, `dispatch`, `push-throwaway` |
+| E5 | No hook skip | `git push --no-verify`, `git commit --no-verify`, `HUSKY=0` or `HUSKY=false` before git, `git -c core.hooksPath=...`, a `git config` write of `core.hooksPath`, and `GIT_CONFIG_*` variables that set it. A `git config` read passes. | None |
+| R1 | Reviewer waits for green fast tier | An `Agent` or `Task` call whose `subagent_type` is in `review.agent_types`, unless every fast-tier job that the class needs concluded `success` on the exact head SHA. | `review-without-ci` |
+| M | Merge gate | `gh pr merge` (including `--auto`, which is always blocked), REST `PUT .../merge`, GraphQL `mergePullRequest` and `enablePullRequestAutoMerge`, unless all checks below pass. | `merge-without-ci` replaces checks 2 and 3 only |
+| P2 | Protected files | Edit, Write, MultiEdit and detected Bash writes to `protected_files`, to Claude Code settings files, to the plugin install folder `${CLAUDE_PLUGIN_ROOT}` and to the plugin data folder `${CLAUDE_PLUGIN_DATA}`. | `workflow-change` (repository files only) |
+| MCP | GitHub through MCP | Deny by default. Every tool of a GitHub MCP server is denied unless its name is on the plugin's read allow list (`get_*`, `list_*`, `search_*`). A new write tool therefore stays closed. | None. Use `gh`. |
+
+Rule D replaces L2, so it uses the same default-deny model as the MCP gate. A missed form would be a direct write to the default branch. Rule D applies to guarded repositories only.
+
+Rule D, `gh` subcommands:
+
+- Read and local-only subcommands pass. They read from GitHub or change only the local working copy:
+  - Reads: `view`, `list`, `status`, `diff`, `checks`, `search`, `run view`, `run watch`, `run list`, `auth status`, `browse` (opens a URL only).
+  - Local working copy: `gh pr checkout`, `gh repo clone`, `gh run download`. A later `git push` from that copy still passes the push rules.
+- Allowed write subcommands, each with its own rule:
+
+| Subcommand | Other rules that apply |
+|------------|------------------------|
+| `gh pr create` | E1 (draft only), B |
+| `gh pr comment`, `gh issue comment` | None |
+| `gh pr review --comment` | None. `--approve` and `--request-changes` are denied, because no gate reads them. |
+| `gh pr edit` with `--title`, `--body` or `--body-file` only | None. `--base` and every other flag are denied. |
+| `gh pr edit` with `--add-label` or `--remove-label` | Label allow list (below) |
+| `gh pr ready` | E2, B |
+| `gh pr ready --undo` | None. Converting to draft saves CI. |
+| `gh pr reopen` | B |
+| `gh pr close` without `--delete-branch` | None |
+| `gh pr merge` without `--auto` | M, B |
+| `gh issue create` | None |
+| `gh run cancel` | None. Cancelling saves CI. |
+| `gh run rerun`, `gh workflow run` | E4 |
+
+- Every other `gh` subcommand that writes is denied. Examples: `gh repo sync` (it calls `merge-upstream`, which writes the default branch), `gh repo edit` (including `--default-branch`), `gh repo delete`, `gh release create`, `gh secret set`, `gh variable set`, `gh label create`.
+- An unknown `gh` subcommand is denied. A new `gh` release therefore cannot add an open write path.
+
+Rule D, raw API calls (`gh api`, and `curl` or `wget` to `api.github.com`):
+
+- A REST call with a method other than GET is denied unless its method and path are on the allow list below. A body flag without `-X` (`-f`, `-F`, `--input`, `-d`, `--data*`) counts as POST.
+- The gate must read the full call to allow it. It denies a write call whose body or query it cannot read. Examples: `--input -` or `-d @-` (stdin), a body or query file it cannot read and parse, a GraphQL document built from a variable, and a node ID that does not resolve to an object in the guarded repository.
+- Every GraphQL mutation is denied unless its name is on the allow list below. A GraphQL query passes.
+- REST allow list:
+  - `POST /repos/{o}/{r}/pulls` with `draft: true` (E1)
+  - `POST /repos/{o}/{r}/issues/{n}/comments`
+  - `POST /repos/{o}/{r}/pulls/{n}/comments` and `POST .../pulls/{n}/comments/{id}/replies`
+  - `POST /repos/{o}/{r}/issues/{n}/labels` and `DELETE /repos/{o}/{r}/issues/{n}/labels/{name}` (label allow list only)
+  - `POST /repos/{o}/{r}/actions/runs/{id}/cancel`
+  - the re-run and dispatch endpoints (E4)
+  - `PUT /repos/{o}/{r}/pulls/{n}/merge` (M)
+- GraphQL allow list: `createPullRequest` with `isDraft: true` (E1), `addComment`, `addPullRequestReviewComment`, `markPullRequestReadyForReview` (E2), `convertPullRequestToDraft`, `addLabelsToLabelable` and `removeLabelsFromLabelable` (label allow list only), `mergePullRequest` (M).
+- Everything else is denied. That includes the forms that write the default branch or change its meaning: REST `/merges`, `/merge-upstream`, `/contents/...`, `/git/refs/...`, `PATCH /repos/{o}/{r}` with `default_branch`, and the GraphQL mutations `mergeBranch`, `createCommitOnBranch`, `updateRef`, `updateRefs`, `deleteRef` and `updateRepository`.
+
+Rule D, `git push` forms. The principle: the gate allows a push only when it can list every destination ref exactly, and none of them is the default branch. It denies every push it cannot list. The default branch name comes from the API.
+
+The gate evaluates the effective git configuration for the push:
+
+- It reads the config from the directory the command runs in: the payload `cwd`, each leading `cd`, and each `-C`.
+- It adds every `-c key=value` on the command, and `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>` and `GIT_CONFIG_PARAMETERS` set on the command.
+- It denies the push when the command uses `--git-dir`, `--work-tree` or `--config-env`, or sets `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_DIR` or `GIT_WORK_TREE`, or when the config has an include the gate cannot read.
+- It resolves the remote to a repository through `remote.<name>.pushurl` first, then `remote.<name>.url`, after applying `url.<base>.pushInsteadOf` and `url.<base>.insteadOf`.
+- It resolves the push target of the current branch through `branch.<name>.pushRemote`, `remote.pushDefault`, `branch.<name>.remote` and `branch.<name>.merge`.
+
+The gate denies a push when any of these hold:
+
+- A refspec destination is the default branch, in any spelling: `main`, `heads/main`, `refs/heads/main`, `HEAD:main`, `<any>:main`, `+main`, `+<any>:main`.
+- The push deletes it: `:main`, `--delete main`, `-d main`.
+- The push names every ref or prunes: `--all`, `--branches`, `--mirror` or `--prune`. These are denied in a guarded repository whatever the branch.
+- A refspec contains a pattern (`*`). Its expansion cannot be listed before the push runs.
+- The push has no refspec, or only `HEAD`, and any of these hold:
+  - The effective `remote.<name>.mirror` is true.
+  - A `remote.<name>.push` entry exists for the remote. The gate does not evaluate push refspecs from config.
+  - The effective `push.default` is `matching`, or is not one of `simple`, `current` or `upstream`.
+  - The current branch is the default branch, or its push target resolves to the default branch.
+  - HEAD is detached.
+- The remote is a URL, or a remote name that does not resolve to the guarded repository. The gate cannot then compare destinations with the right default branch.
+- Force forms (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`) do not change these rules. They add no exception.
+
+Push configuration is protected like `core.hooksPath` (rule E5): a `git config` write of `push.default`, `remote.*.push`, `remote.*.mirror`, `remote.*.pushurl`, `remote.pushDefault`, `branch.*.pushRemote` or `url.*.pushInsteadOf` is denied. A `git config` read passes. The push denies above still hold if a write gets through, because the gate evaluates the effective config at push time.
+
+Labels: a consumer workflow that triggers on `pull_request: labeled` can merge, deploy or run heavy jobs outside every gate. So label adds and removes, through `gh pr edit`, the label mutations or the label endpoints, are denied by default. The optional config key `allowed_labels` lists the label names an agent may add or remove. Labels the plugin does not allow cannot trigger such a workflow through the agent. A human can still add any label.
+
+The named forms in this section are the rule D test corpus (section 13).
+
+Merge gate M checks, in order:
+
+1. The PR is not a draft.
+2. The latest run of `workflow.name` for the `pull_request` event on the head SHA has a `ci-ok` job with conclusion `success`.
+3. Class check against the base branch:
+   - Read the config file from the base branch through the contents API.
+   - Read every page of the PR file list, with `previous_filename` for renames. Refuse when the count is lower than `changed_files`.
+   - Compute the needed jobs with the core library. Require each to have concluded `success` in that run.
+   - Jobs that the head config adds are also required. A base job that the head config removes or renames is still required, unless a `policy-change` record exists.
+4. When the diff touches a file in the base config's `protected_files`, a `policy-change` record for `<repo>#<PR>@<head sha>` exists. The record also stores the base config blob SHA at grant time. A changed base config voids it.
+5. The review signal (10.4) holds for the head SHA.
+6. A `merge` record for `<repo>#<PR>@<head sha>` exists. This is the per-PR human approval. It is single-use.
+7. The run's head SHA equals the PR head SHA now.
+
+When CI is down (for example, at the L0 limit), checks 2 and 3 cannot pass. The owner can grant `merge-without-ci` for one head. Checks 4, 5 and 6 still apply.
+
+E3 details:
+
+- A verdict is the newest verdict record for the PR (section 10.4), `APPROVED` or `CHANGES_REQUESTED`.
+- No verdict yet: every push is allowed.
+- The state file maps each PR to the verdict record id whose round was spent. A push is allowed when the newest verdict differs from it.
+- Settlement by head comparison, not exit codes: before the push, the hook records the remote branch tip from `git ls-remote`. On the next call, or in PostToolUse or PostToolUseFailure, an unchanged tip means the push did not land, and the round comes back. A successful Bash result carries no exit status, so the tip is the only reliable signal. The remote tip is read directly because the PR head that GitHub reports can lag a push by seconds.
+- Two pushes to the same branch in one command are blocked.
+- When the tip cannot be read at record time, no refund happens. This errs safe. `push-extra-round` is the recovery.
+- A fast-tier job on the head that concluded `failure` or `timed_out` allows one push without spending the round. `cancelled` does not count, so a self-issued `gh run cancel` buys nothing.
+
+R1 details:
+
+- PR identity: qualified `owner/repo#N` references in the prompt. Keep only references to repositories with a config file whose number is a PR. Require exactly one. Zero or several block, and the message asks for one `owner/repo#N`.
+- The head SHA comes from the API, never from the prompt.
+- Pending, failed, cancelled, skipped and missing jobs all block.
+
+MCP gate: the matcher `mcp__.*` sees every MCP tool. The gate treats a server as a GitHub server when its name contains `github`, or when the optional config key `mcp_github_servers` names it. It allows only tools whose names start with `get_`, `list_` or `search_`. It denies every other tool of that server, so the gate needs no list of write tools.
+
+### 10.4 Review signal
+
+The review signal is a verdict record that the plugin writes from the reviewer agent's own result. No GitHub review, second account or GitHub App is involved.
+
+Why not a GitHub `APPROVED` review: "Pull request authors cannot approve their own pull requests" ([approving a pull request](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/approving-a-pull-request-with-required-reviews)). The agent opens PRs with the owner's account, so an approver needs a second account or a GitHub App. Either one stores a token or a private key on the same disk as the build model. The model can read that secret and post the approval itself. A second identity therefore adds a secret to manage and no protection against this threat. ADR-0001 compares the options.
+
+The mechanism, all inside the plugin:
+
+1. Rewrite the reviewer call. `review-gate` (PreToolUse, `Agent|Task`) runs R1 first. When the call's `subagent_type` is in `review.agent_types` and R1 passes, the gate returns `updatedInput`. `updatedInput` "Replaces the entire input object" ([hooks](https://code.claude.com/docs/en/hooks)). The new input keeps `subagent_type` and `description`. It replaces `prompt` with a fixed plugin-authored prompt, and it sets the call to run in the foreground. The caller's prompt text is discarded, so the build model cannot tell the reviewer what to answer.
+2. The fixed prompt names `owner/repo#N`, the live head SHA from the API, and a fresh random nonce (128 bits from the operating system's secure random source). When the PR has an earlier `CHANGES_REQUESTED` record, the prompt also carries those findings, so the reviewer checks whether the new head addresses them. An empty commit then gains nothing. The prompt tells the reviewer to review that head and to end its answer with exactly one line:
+
+   `ci-guard-verdict: <APPROVED|CHANGES_REQUESTED> <nonce> <head sha>`
+
+3. The gate stores `{repo, pr, head_sha, nonce_sha256, pr_updated_at, tool_use_id, created_at}` as a pending review in `${CLAUDE_PLUGIN_DATA}/reviews/`.
+4. Record the verdict. `review-recorder` (PostToolUse, `Agent|Task`) finds the pending review by `tool_use_id`. It reads the subagent result from `tool_response`. Claude Code writes that payload, not the model. It writes a verdict record only when all of these hold:
+   - The last non-empty line of the result matches the verdict line exactly. Its nonce hashes to the stored hash, and its SHA equals the stored head SHA.
+   - The live PR head still equals the stored head SHA, and the PR's `updated_at` still equals the stored value.
+   - The pending review is unused and younger than `review.pending_timeout_minutes` (default 60).
+5. The nonce stops a planted verdict line. These controls apply:
+   - A planting push changes the head. The plugin creates the nonce after the head is fixed, so the stored head SHA then fails the check.
+   - The PR body and comments can change without a new head. The foreground run is the main control for them: the parent model starts no new tool call while the reviewer runs. A tool call issued in parallel in the same message can still run. So the gate also stores the PR's `updated_at`, and the recorder writes nothing when it changed during the run. Build task T2 confirms that a new comment and a review comment update it.
+   - The pending record stores only a SHA-256 hash of the nonce. The plaintext exists only in the rewritten prompt, so a parallel tool call cannot read it from `${CLAUDE_PLUGIN_DATA}`.
+6. Each pending review is single-use. A result without a valid verdict line writes nothing, and the reviewer must run again.
+7. One reviewer run per PR at a time. `review-gate` denies a reviewer call for a PR while an unused, unexpired pending review for that PR exists. A `PostToolUseFailure` on `Agent|Task` marks the pending review used, so a failed run does not hold the PR until the timeout.
+8. No review shopping. A `CHANGES_REQUESTED` record is sticky for its head SHA. A later `APPROVED` on the same head does not satisfy E2 or gate M check 5. Only a new head, which needs a push and spends the E3 round, can carry a new approval. A `ready-without-review` menu approval lifts E2 only. It never satisfies gate M check 5.
+9. Order: records are ordered by the pending review's `created_at`, not by completion time. E3 uses the same order to find the newest verdict.
+10. E2, E3 and gate M check 5 read verdict records only. The review signal for a head holds when that head has an `APPROVED` record and no `CHANGES_REQUESTED` record.
+11. Visibility: when `review.post_comment` is true, the plugin posts the verdict to the PR as a `COMMENT` review through `gh`, after the record is written. No gate reads it.
+12. P2 protects the reviewer agent definitions: the plugin's own reviewer inside `${CLAUDE_PLUGIN_ROOT}`, and any file in `review.agent_definitions`. A model edit therefore cannot change what the reviewer is told to do.
+
+Residual risks (section 12):
+
+- A reviewer persuaded by a prompt injection in the diff. The per-PR human `merge` menu approval is the final control.
+- A model write to the verdict record file. This is the same trust level as an approval record (section 10.5). P2 protects `${CLAUDE_PLUGIN_DATA}` as a backstop.
+- The `tool_response` shape of a foreground `Agent` call and the prompt replacement by `updatedInput` are not yet proved on a live session. Build task T2 proves both before other plugin work.
+
+### 10.5 Human approvals through the question menu
+
+The plugin records a human approval from the harness payload of Claude Code's own question tool. The model can open the menu, but only the human selects the answer.
+
+- The skill `/ci-guard:approve <action> <owner/repo> <scope>` has `disable-model-invocation: true`, so Claude does not load it on its own ([skills](https://code.claude.com/docs/en/skills)).
+- The skill reads the live head SHA for PR scopes. It asks one `AskUserQuestion` with this text and two options, `Approve` and `Not yet`:
+
+  `Approve ci-guard <action> for <owner>/<repo> <scope>?`
+
+- The PostToolUse `approval-recorder` hook writes the record only when all of these hold:
+  1. The call has exactly one question, with `multiSelect: false`.
+  2. The question text matches the shape exactly, and the action is known.
+  3. The options are exactly the two fixed labels, `Approve` and `Not yet`, with the plugin's fixed descriptions. The model can call `AskUserQuestion` itself, so extra questions or misleading option text void the call.
+  4. The selected answer is `Approve`.
+  5. `tool_input.answers` is absent. A PreToolUse hook can answer `AskUserQuestion` by returning `updatedInput.answers`, and "Claude doesn't set this field" ([hooks](https://code.claude.com/docs/en/hooks)). A present field means that something other than the human answered. Build task T3 proves that the PostToolUse payload shows hook-supplied answers.
+  6. For a scope with a head SHA, the live PR head equals that SHA at record time.
+  7. The answer is not a timeout.
+- The record holds the repository, action, scope, `created_at`, `expires_at` (`approvals.expiry_hours`) and a `used` flag. It lives in `${CLAUDE_PLUGIN_DATA}/approvals/`.
+- Single-use records are reserved in PreToolUse, before the action runs. So `A && A` spends one record and the second action blocks. A failed action still spends the approval.
+- `workflow-change <branch>` is the one multi-use action. It ends at expiry, on merge of the branch's PR, or on branch delete. Every use is logged.
+- Every grant and every use is appended to `${CLAUDE_PLUGIN_DATA}/approvals.log`.
+
+| Action | Scope | Single use |
+|--------|-------|------------|
+| `push-throwaway` | branch | yes |
+| `rerun` | run id | yes |
+| `dispatch` | workflow file | yes |
+| `push-over-budget` | `#<PR>` or branch | yes |
+| `push-extra-round` | `#<PR>` | yes |
+| `ready-without-review` | `#<PR>@<head sha>` | yes |
+| `create-non-draft` | branch | yes |
+| `workflow-change` | branch | no |
+| `policy-change` | `#<PR>@<head sha>` | yes |
+| `review-without-ci` | `#<PR>@<head sha>` | yes |
+| `merge-without-ci` | `#<PR>@<head sha>` | yes |
+| `merge` | `#<PR>@<head sha>` | yes |
+| `remove-guard` | the repository itself (scope `-`) | yes |
+
+Trust level: hooks and the model's tools run as one user on one disk. No file is out of the model's reach. So the record has the trust level of the human menu answer. The write guards (P2 on the state directory) are backstops. The `tool_response` shape of `AskUserQuestion` in a CLI PostToolUse payload is inferred from the [Agent SDK docs](https://code.claude.com/docs/en/agent-sdk/user-input). Build task T1 captures a live payload as the test fixture.
+
+No model-typeable override exists. No hook reads an environment variable, a flag or a file that the model writes as an exception.
+
+### 10.6 Protecting the plugin itself
+
+- P2 always protects `.claude/settings.json`, `.claude/settings.local.json` and `~/.claude/settings.json`. A model edit there could set `enabledPlugins` to false or `disableAllHooks` to true ([hooks](https://code.claude.com/docs/en/hooks)).
+- P2 always protects `${CLAUDE_PLUGIN_DATA}` (state, records, caches) and `${CLAUDE_PLUGIN_ROOT}` (the installed plugin, including `hooks/hooks.json`). An edit to the installed hook wiring would remove the recorder checks.
+- P2 also blocks Bash commands that run the plugin's entrypoints or write its records directly, as a text-match backstop.
+- Managed settings are not used. A managed file with `allowManagedHooksOnly` would close the settings-edit path, but it needs administrator rights on each machine ([hooks](https://code.claude.com/docs/en/hooks)).
+- A human can always disable the plugin with `/plugin`. That is a human action and out of scope.
+
+## 11. Requirements carried from the earlier implementation's reviews
+
+| Finding | Requirement in ci-guard |
+|---------|-------------------------|
+| A guard failed open when `jq` was missing | No `jq` dependency. Node runs every check. A missing `node` blocks (10.2). |
+| A build agent could rewrite local review files and reset the push round | E3 reads plugin verdict records, written only by the review recorder from a nonce-bound result. The records are in the protected plugin data folder. |
+| A missing config turned every guard off | Gates read the config from the base branch through the API, so a local delete has no effect. Rule D blocks an agent delete on the base. A guarded repository that loses its config fails closed until `remove-guard` (section 10.2). |
+| Wrapper prefixes, nested shells and config through environment variables escaped the text scan | Shell tokenizer for wrappers and nested shells. MCP gate. `GIT_CONFIG_*` handling. Remaining classes in section 12. |
+| A budget change record checked an exact key set, not a subset | Budget changes are PRs to the config file. P2 and merge check 4 gate them. No separate budget record. |
+| The budget is account-wide, but usage was read per repository | The plugin sums `budget.repos`. CI reads one repository and keeps a reserve. The limit is stated in 7.4. |
+| A `git config` read and quoted prose were blocked as hook skips | `git config` reads pass. Quoted data is not scanned as commands. |
+| A job id was hardcoded in the gate | No job name in code. All names come from the config file. |
+| A ticket reference next to the PR reference made the reviewer gate refuse | Exactly one PR reference to a guarded repository counts. Issue references are ignored. |
+| A policy-change record could excuse a job added later to the base policy | `policy-change` stores the base config blob SHA and is void when it changes. |
+| A helper trusted paths from its environment | Entrypoints take no paths from the environment except `CLAUDE_PLUGIN_DATA` and `CLAUDE_PLUGIN_ROOT`. Cached values are validated as numbers. |
+| The nested-shell scan read only the last body and read quoted prose as commands | Tokenizer-based parsing with recursion into every nested body. A test corpus covers each listed shape. |
+| An uncached run list could exceed the read deadline | The deadline makes the reading `unknown`, not a lockout. Accepted and documented. |
+| The PR head GitHub reports can lag a push | E3 compares the remote branch tip from `git ls-remote`. |
+| Two pushes in one command spent one round | Blocked. |
+| An unreadable head before a push gave no refund | No refund. Accepted, because it errs safe. |
+
+## 12. Threat and bypass table
+
+| Path | Closed? | Effect and mitigation |
+|------|---------|-----------------------|
+| Human merges in the web UI or a terminal | No | Cannot be closed without L2. The default branch run shows a bad merge. |
+| Human merges over the block line with heavy jobs skipped | No | `ci-ok` is green under the warn-only decision. Accepted residual. |
+| Agent merges through `gh` in Claude Code | Yes | Gate M. |
+| Agent uses `gh pr merge --auto` | Yes | Always blocked, because the merge would happen later without the gate. |
+| Agent pushes or force-pushes to the default branch | Yes, for recognised forms | Rule D, including `--all`, `--mirror`, deletes, and bare or `HEAD` pushes on the default branch. Parser corpus. |
+| Agent writes the default branch from a feature branch through push config (`push.default=matching`, `remote.<name>.push`, `remote.<name>.mirror`, pattern refspecs, `--prune`) | Yes | Rule D lists every destination from the effective config, including `-c` and `GIT_CONFIG_*`, and denies a push it cannot list. Writes of those config keys are denied. |
+| Agent writes the default branch through REST or GraphQL | Yes, default-deny | Rule D denies every non-GET call and every mutation that is not on the allow list. Calls built from variables or sent by another HTTP client (for example a script) are not seen (backstop). |
+| Agent runs a `gh` write subcommand that is not listed (`gh repo sync`, `gh repo edit --default-branch`) | Yes, default-deny | Rule D denies every `gh` write subcommand that is not on the allow table. |
+| Agent adds a label that triggers a consumer workflow | Yes, by default | Label changes are denied outside `allowed_labels`. A human can still add any label. |
+| Agent re-runs the reviewer until it approves | Yes | `CHANGES_REQUESTED` is sticky per head. One reviewer run per PR at a time. |
+| Agent deletes or weakens `.github/ci-guard.json` on the base | Yes | Rule D blocks the write. A guarded repository without a config fails closed until `remove-guard`. |
+| Agent deletes the config in a PR | Yes | P2 on the edit. Gate M check 4 needs `policy-change`. |
+| Agent edits the installed plugin (`hooks.json`, entrypoints) | Partly | P2 on `${CLAUDE_PLUGIN_ROOT}` (backstop). |
+| Build model tells the reviewer what to answer | Yes | `review-gate` replaces the whole prompt (section 10.4). |
+| Verdict line planted in the diff or PR text | Yes | The nonce is created after the head is fixed. A planting push changes the head. A PR text change moves `updated_at`. |
+| Reviewer persuaded by a prompt injection in the diff | No | The per-PR human `merge` approval is the final control. |
+| Model writes a verdict record directly | Partly | P2 on `${CLAUDE_PLUGIN_DATA}` (backstop). Same level as approval records. |
+| Model edits the reviewer agent definition | Partly | P2 on the plugin root and `review.agent_definitions`, and gate M check 4 for the PR. |
+| Agent pushes from a script that calls git internally | No | The hook sees only the command text. L3 still runs. L0 is the hard stop. |
+| Wrapper forms: `command git`, `env git`, absolute paths, `bash -c` | Mostly | Tokenizer and recursion. Test corpus. Some spellings remain (backstop). |
+| Direct REST calls with `curl` or `wget` | Partly | Rule D treats them like `gh api`: non-GET denied unless allowed. Calls built from variables are not seen. |
+| GitHub MCP tools | Yes, deny by default | MCP gate allows read tools only. A GitHub MCP server whose name does not contain `github` and is not in `mcp_github_servers` is not recognised. |
+| Model edits the config file or workflows in a PR | Partly | P2 needs `workflow-change`. Gate M check 4 needs `policy-change`. CI runs the PR's own rules, so CI alone cannot catch it. |
+| Model edits settings to disable the plugin | Partly | P2 backstop. Managed settings are not used. |
+| Model forges an approval record | Partly | P2 backstop on the state directory. Same trust level as the menu answer. |
+| A hook answers the approval menu | Yes | The recorder ignores a call with `tool_input.answers`. |
+| An SDK host answers the menu | No | The host program is then the approver. Out of scope. |
+| Model runs `gh run cancel` to get extra pushes | Yes | `cancelled` does not count as red for E3. |
+| Reviewer spawned with another agent type | No | R1 and the rewrite apply to `review.agent_types` only. Such a review writes no verdict record, so gate M still blocks. |
+| `--no-verify`, `HUSKY=0`, `core.hooksPath` | Yes for the agent | E5. A human can still skip. |
+| Stale usage reading | Partly | Cache age is limited and shown. L0 is the hard stop. |
+| Other private repositories spend the shared amount | Partly | The plugin sums `budget.repos`. CI keeps `ci_reserve_usd`. Section 7.4. |
+| Supply chain of ci-guard itself | Partly | Consumers pin by SHA. Bundled dependencies are reviewed and audited (section 14). |
+
+## 13. Test strategy
+
+All tests run in this repository's CI, on every PR. Coverage of `src/core` and `src/plugin` stays above 80 percent.
+
+| Suite | Tool | Content | Source |
+|-------|------|---------|--------|
+| Core: globs and classification | `node:test` | A shared case file of (changed files, expected classes) pairs, plus rename, additive and empty-list cases | Ported from the earlier implementation |
+| Core: config schema | `node:test` with a JSON Schema validator | Valid and invalid configs, unknown keys, tier membership, threshold order, reserve below amount | New |
+| Core: usage reader | `node:test` with recorded API fixtures | Round-up per job, prices per runner class, re-run attempts, in-flight jobs, pagination, deadline, per-run cache, cumulative CI cache entry, unknown labels, invalid cache values | Ported and new |
+| Guard action: policy test P1 | `node:test` | One weakened fixture per rule, one valid fixture | Ported and new |
+| Guard and summary actions: event rule and summary | `node:test` | Draft, ready, push, budget warn, budget block (heavy skipped, `ci-ok` green), unknown usage, skipped required job | New |
+| Plugin: hook entrypoints | `node:test`, JSON payloads on stdin | Each rule's block and allow cases, each exception record, fail-closed on error | Ported and new |
+| Plugin: command parser corpus | `node:test` | Wrappers, quotes, heredocs, nested shells, refspecs, and every shape from the findings in section 11 | Ported and new |
+| Plugin: guarded-repository state | `node:test` | First valid config records the repository. Missing or invalid config on a guarded repository blocks. `remove-guard` ends it. Settings-enabled repository without a config blocks. API error on an unknown repository denies. | New |
+| Plugin: approval recorder | `node:test` | A live-captured payload (T1), wrong text, extra question, changed option labels or descriptions, `multiSelect: true`, `Not yet`, timeout, `answers` present (T3), moved head, `A && A` | Ported and new |
+| Plugin: review gate and recorder | `node:test` | A live-captured `Agent` payload (T2). Prompt replaced and caller text absent. Earlier findings carried into the prompt. Pending record holds the nonce hash, not the nonce. Verdict line with the right nonce and SHA records. Wrong nonce, wrong SHA, line not last, moved head, changed PR `updated_at`, reused pending review, and a background call all record nothing. A second reviewer call for the same PR while one is pending is denied. A failed run frees the PR. `CHANGES_REQUESTED` then `APPROVED` on the same head: E2 and gate M still block. The same sequence across a new head: allowed. Two records ordered by `created_at`, with completion in the opposite order: the earlier-started record is older. | New |
+| Plugin: rule D, `gh` and API | `node:test` | Every `gh` subcommand in the allow table passes its own rules. `gh pr checkout`, `gh repo clone`, `gh run download` and `gh browse` pass. `gh repo sync`, `gh repo edit --default-branch`, an unknown subcommand, `gh pr edit --base` and `gh pr review --approve` are denied. Every REST and GraphQL form named in "Rule D" is denied, and each allow-list entry passes. Body flags without `-X` count as POST. Write calls with an unreadable body (stdin, unreadable file, variable-built GraphQL, unresolved node ID) are denied. Label changes outside `allowed_labels` are denied through `gh`, GraphQL and REST. | New |
+| Plugin: rule D, `git push` | `node:test` with throwaway local repositories | Every push form named in "Rule D" is denied, in every spelling of the default branch: `main`, `heads/main`, `refs/heads/main`. A bare push and a `HEAD` push while on the default branch or tracking it are denied. A bare push from a feature branch is denied with each of: `push.default=matching` (in repo config, by `-c`, and by `GIT_CONFIG_COUNT`/`KEY`/`VALUE`), a `remote.<name>.push` entry, `remote.<name>.mirror=true`, and a detached HEAD. Remote resolution through `pushurl`, `insteadOf` and `pushInsteadOf`. `--git-dir`, `--work-tree`, `--config-env` and the config environment variables deny. Config is read from the directory set by `cd` and by `-C`. Branch tracking through `branch.<name>.pushRemote`, `remote.pushDefault`, `branch.<name>.remote` and `branch.<name>.merge` resolves to the default branch and denies. A pattern refspec, `--prune`, `--branches` and a URL remote are denied. `git config` writes of the protected push keys are denied, and reads pass. | New |
+| Self-test workflow | GitHub Actions | This repository's CI calls `uses: ./actions/guard` on a fixture consumer workflow | New |
+| Static checks | ESLint, `actionlint`, `npm audit`, a check that `dist/` matches a fresh build | Lint and supply chain | Standard |
+
+Behaviour cases from the earlier implementation are ported as cases, not as shell code.
+
+## 14. Versioning and release
+
+- Semantic version tags (`v0.1.0`) and a CHANGELOG.
+- Consumers pin the actions and the plugin by full commit SHA, with the tag in a comment. "Using the commit SHA is the safest option for stability and security" ([reusing workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations), [secure use](https://docs.github.com/en/actions/reference/security/secure-use)).
+- Consumers update pins with Dependabot's `github-actions` ecosystem.
+- The plugin marketplace entry pins `sha`, "a full 40-character lowercase commit SHA" ([marketplace reference](https://code.claude.com/docs/en/plugins/marketplace-reference)).
+- The bundled `dist/` is committed, because a JavaScript action runs without an install step. CI fails when `dist/` differs from a fresh build.
+- The config file has `version: 1`. A breaking schema change raises it, and the actions refuse a version they do not know.
+
+## 15. Migration plan
+
+Direct replacement, no parallel run. Rollback is `git revert` of the consumer PR.
+
+1. ci-guard: build tickets, then release `v0.1.0`.
+2. A consumer with an in-repo CI policy, one PR (needs a `workflow-change` approval):
+   - Add `.github/ci-guard.json`, translated from the in-repo policy data.
+   - In `ci.yml`, replace the in-repo classifier and policy-test jobs with the `guard` job. Replace the summary job's steps with the summary action. Change each job's `if` to the guard form. Add `actions: read` to `permissions`.
+   - Pin every remote action by SHA (P1 rule 9).
+   - Delete the in-repo policy file, case file, classifier script and policy test. The cases move into ci-guard's tests.
+   - Keep an existing pre-push hook. It matches section 9. Add its files to `protected_files`.
+3. Same consumer, second PR: enable the plugin in `.claude/settings.json` with `extraKnownMarketplaces` and `enabledPlugins`, pinned by SHA.
+4. Verify on a draft PR: the fast tier runs, ready runs the full set, `ci-ok` fails on a skipped required job, and the plugin blocks a non-draft create.
+5. The earlier framework-hook implementation: close it unmerged, with a comment that cites ci-guard. No framework PR follows. The hook-skip hardening is plugin rule E5.
+
+Bootstrap: the first consumer PR adds the config file. Its base has no config, so gate M's class check does not apply to it. Review, P2 and the PR's own P1 run cover it.
+
+## 16. Risks
+
+- No server-side merge block. A human web merge passes every check. Mitigation: the default branch runs every job.
+- Over the block line, CI skips the heavy tier and `ci-ok` stays green. A human can then merge in the web UI with the heavy tier skipped (accepted residual). For an agent, gate M still needs the heavy jobs, or a `merge-without-ci` approval.
+- The review signal depends on two Claude Code behaviours that are not yet proved live: prompt replacement by `updatedInput` and the `Agent` result in `tool_response` (T2). The human channel depends on the `AskUserQuestion` payload shape (T1, T3). If T1, T2 or T3 fails, the plugin build stops and the design returns to review. For example, if the UI path also fills `tool_input.answers`, recorder check 5 would reject every human approval.
+- A reviewer can be persuaded by a prompt injection in the diff. The per-PR human `merge` approval is the final control.
+- The usage figure is an estimate. CI sees one repository and keeps `ci_reserve_usd` for the others. L0 is the hard stop. The plugin sums `budget.repos`.
+- Doc conflict on 2,000 minutes versus $12 (section 6). The values match for Linux runners only.
+- Command-text gates are backstops. Section 12 lists what stays open.
+- A required `node` blocks every Bash call when it is missing. This is intended fail-closed behaviour.
+- Default-deny for GitHub writes means a new normal write needs an allow-list change in a plugin release.
+
+## 17. Decisions recorded during review
+
+No question is open.
+
+| Id | Question | Answer |
+|----|----------|--------|
+| Q1 | Which identity approves PRs? | None. The plugin records the reviewer agent's verdict itself (section 10.4). |
+| Q2 | Is the budget for one repository? | No. It is account-wide, and other private repositories also use Actions. CI keeps a configurable reserve (`ci_reserve_usd`). |
+| Q3 | Does a budget block on a ready PR fail `ci-ok`? | No. Heavy jobs are skipped with a clear warning only. |
+| Q4 | Install managed settings? | No. |
+| Q5 | Ship a framework-specific adapter or hardening? | No. The hardening is plugin rule E5. |
+| Q6 | Dual approval with another framework's merge approval? | No. One plugin menu approval. |
+
+## 18. Build tasks found by this design
+
+Do T1, T2 and T3 first in the plugin build. The human channel and the review signal depend on them.
+
+- T1: capture a live `AskUserQuestion` PostToolUse payload and use it as the recorder fixture.
+- T2: capture a live PostToolUse payload of a foreground `Agent` call. Prove that `updatedInput` from a PreToolUse hook replaces the `Agent` prompt, and that the subagent result appears in `tool_response`. Confirm the `subagent_type` name of the plugin's own reviewer agent. Confirm that an issue comment and a review comment change the PR's `updated_at`.
+- T3: prove that a PostToolUse `AskUserQuestion` payload shows `tool_input.answers` when a PreToolUse hook supplied them.
+- T4: prove with a live run that `GITHUB_TOKEN` with `actions: read` lists runs and jobs (with `filter=all`, `run_attempt`, `started_at`, `completed_at`, `labels`) on a private repository. Fallback if it fails: usage is `unknown` and every job runs.
+- T5: confirm that a Bash call with a non-zero exit reaches `PostToolUseFailure`. E3 does not depend on it.
+- T6: confirm `actions/cache` save and restore from inside a JavaScript action with `@actions/cache`.
+- T7: name the JSON Schema validator, confirm `shell-quote` as the shell tokenizer, and check whether the hook `onFailure: "block"` field gives fail-closed behaviour.
+
+## 19. Verification limits
+
+- No code ran for this design. Every fact comes from the cited docs, the earlier implementation and its reviews.
+- Facts marked as inferred: the `actions: read` mapping (T4), the `AskUserQuestion` response shape (T1, T3), and the `Agent` result shape and prompt replacement (T2).
+- The 2,000 minute figure conflicts with the current $12 statement in GitHub's docs. The effective date of the change is not verified.
