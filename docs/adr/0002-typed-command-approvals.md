@@ -1,6 +1,6 @@
 # ADR-0002: Human approvals through a typed plugin command
 
-**Status**: Proposed. Approved in principle by the repository owner. Pending Solution Architect review of the design amendment.
+**Status**: Accepted. The Solution Architect approved the design amendment, and the repository owner accepted the keystroke-injection residual on 2026-12-13.
 **Date**: 2026-12-13
 **Deciders**: Repository owner, Tech Lead (author), Solution Architect (reviewer)
 **Technical Area**: Claude Code plugin
@@ -53,7 +53,7 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 - A headless `-p` run fired the event in the verification, and a resume reuses the agent's session ID. The design depends on process binding to reject such records. Build task T8 must prove the binding on Linux and macOS. If it fails, the build stops and the design returns to review.
 - No documented signal separates an interactive session from a print-mode one. Hooks run without a controlling terminal, and `tmux` or `script` defeat a terminal check. So the design does not rely on one.
 - A restart of Claude Code drops every unused approval, because the process pair changes.
-- Keystroke injection into the agent's own interactive process is a residual: `tmux send-keys` or `paste-buffer`, `screen -X stuff`, `kitty @ send-text`, `wezterm cli send-text`, `claude attach` to a background session, and Remote Control. Injected text is a typed command in the agent's own process, so process binding accepts it. This cannot be fully closed in software on a shared terminal. Rule C is a backstop. The block reason on the person's screen and `approvals.log` are detective controls. The owner's explicit acceptance of this residual is requested with the approval of this ADR.
+- Keystroke injection into the agent's own interactive process is a residual: `tmux send-keys` or `paste-buffer`, `screen -X stuff`, `kitty @ send-text`, `wezterm cli send-text`, `claude attach` to a background session, and Remote Control. Injected text is a typed command in the agent's own process, so process binding accepts it. This cannot be fully closed in software on a shared terminal. Rule C is a backstop. The block reason on the person's screen and `approvals.log` are detective controls. This residual was accepted by the repository owner on 2026-12-13.
 - A message from another session was not tested live. It rests on the statement that such a command "arrives as plain text. Claude Code never executes it" ([cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)).
 - `command_source` is `plugin` for every plugin. A second installed plugin with the same name would match. P2 protects the settings that install plugins, as a backstop.
 - The record file is on the same disk as the model. Its trust level is that of the typed command, with P2 as a backstop.
@@ -93,3 +93,4 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 | 2026-12-13 | Proposed after the #3 verification. Approved in principle by the owner | Tech Lead (Hisham) |
 | 2026-12-13 | Revised after Solution Architect review: process binding added (decision 5), rule C reduced to a backstop, T9 marked done, TA6 and TA7 added | Tech Lead (Hisham) |
 | 2026-12-13 | Revised after second review: the process is identified structurally, not by name. Keystroke injection added as a residual, with rule C backstop denies | Tech Lead (Hisham) |
+| 2026-12-13 | Accepted. Solution Architect approval of the amendment. The keystroke-injection residual was accepted by the repository owner. T8 adds the subagent case | Tech Lead (Hisham) |

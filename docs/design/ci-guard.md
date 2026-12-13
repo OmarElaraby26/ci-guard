@@ -858,12 +858,13 @@ T1, T2, T3, T5 and T9 are done in #3 ([verification](../verification/claude-code
 - T5 (done, #3): a Bash call with a non-zero exit fires `PostToolUseFailure`, not `PostToolUse`.
 - T6: confirm `actions/cache` save and restore from inside a JavaScript action with `@actions/cache`.
 - T7: name the JSON Schema validator, confirm `shell-quote` as the shell tokenizer, and check whether the hook `onFailure: "block"` field gives fail-closed behaviour.
-- T8: prove process binding on Linux and macOS (section 10.5). Five facts:
+- T8: prove process binding on Linux and macOS (section 10.5). Six facts:
   1. The exact spawn-chain shape: which process spawns the hook command, and whether Claude Code adds a fixed `sh -c` wrapper. The plugin can read the spawner's PID and start time.
   2. The `UserPromptExpansion` recorder and a PreToolUse gate in the same session compute the same pair.
   3. A `claude -p --resume <id>` run of the same session ID computes a different pair.
   4. A nested session started from a renamed copy of the binary computes a different pair.
   5. A nested session started with `node` and the CLI entry file computes a different pair.
+  6. A subagent's PreToolUse gate computes the same pair as the parent session's recorder.
   If the chain shape differs from the proved one, or the pair cannot be read on a platform, the recorder and the gates fail closed there, and the build stops for that platform until the design is reviewed again. A secondary goal: look for a documented signal that separates an interactive session from a print-mode one. None is known today.
 - T9 (done, #3): a person typed the command in an interactive terminal. The event fired, the recorder wrote a record and blocked, and the model received nothing. A second human run with both arguments (for example `merge <PR>`) is optional and runs only if the owner wants it.
 
