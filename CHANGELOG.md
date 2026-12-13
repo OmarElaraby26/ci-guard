@@ -1,0 +1,15 @@
+# Changelog
+
+All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-12-13
+
+First release. It ships the GitHub Actions layer only. The Claude Code plugin is planned for v0.2.0.
+
+### Added
+
+- Guard action: validates the config, classifies changed files, selects jobs per event, applies the budget pre-check and runs the workflow policy test.
+- Summary action: fails `ci-ok` when the guard failed or a required job did not succeed.
+- Config schema `version: 1` (`schema/ci-guard.schema.json`).
+- Example consumer repository in `examples/consumer`.
+- README with setup, config reference, limits, the L0 provider-limit step and Dependabot guidance.
