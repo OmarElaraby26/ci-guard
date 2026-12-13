@@ -1,0 +1,5 @@
+{"hooks":{
+"UserPromptExpansion":[
+ {"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/hooks/ex.sh exp"}]},
+ {"matcher":"ci-guard:approve","hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/hooks/ex.sh record"}]}],
+"PreToolUse":[{"matcher":"Skill","hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/hooks/ex.sh skill"}]}]}}

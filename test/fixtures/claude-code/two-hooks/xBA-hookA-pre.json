@@ -1,0 +1,31 @@
+{
+  "cwd": "/SCRATCH_PROJECT",
+  "hook_event_name": "PreToolUse",
+  "model": "claude-haiku-5-5",
+  "permission_mode": "auto",
+  "prompt_id": "PROMPT_ID",
+  "scratchpad_dir": "/SCRATCHPAD",
+  "session_id": "SESSION_ID",
+  "tool_input": {
+    "questions": [
+      {
+        "header": "Approval",
+        "multiSelect": false,
+        "options": [
+          {
+            "description": "Record approval",
+            "label": "Approve"
+          },
+          {
+            "description": "Do nothing",
+            "label": "Not yet"
+          }
+        ],
+        "question": "Approve ci-guard merge for example/repo #1?"
+      }
+    ]
+  },
+  "tool_name": "AskUserQuestion",
+  "tool_use_id": "TOOL_USE_ID",
+  "transcript_path": "/TRANSCRIPT_PATH.jsonl"
+}

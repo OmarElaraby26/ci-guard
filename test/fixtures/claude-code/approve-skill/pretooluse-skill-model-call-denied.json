@@ -1,0 +1,15 @@
+{
+  "cwd": "/SCRATCH_PROJECT",
+  "hook_event_name": "PreToolUse",
+  "model": "claude-haiku-5-5",
+  "permission_mode": "default",
+  "prompt_id": "PROMPT_ID",
+  "session_id": "SESSION_ID",
+  "tool_input": {
+    "args": "merge 1",
+    "skill": "ci-guard:approve"
+  },
+  "tool_name": "Skill",
+  "tool_use_id": "TOOL_USE_ID",
+  "transcript_path": "/TRANSCRIPT_PATH.jsonl"
+}

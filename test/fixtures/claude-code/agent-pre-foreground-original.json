@@ -1,0 +1,16 @@
+{
+  "cwd": "/SCRATCH_PROJECT",
+  "hook_event_name": "PreToolUse",
+  "model": "claude-haiku-5-5",
+  "permission_mode": "bypassPermissions",
+  "prompt_id": "PROMPT_ID",
+  "session_id": "SESSION_ID",
+  "tool_input": {
+    "description": "Echo test reply",
+    "prompt": "Reply with the single word ORIGINAL",
+    "subagent_type": "echo-agent"
+  },
+  "tool_name": "Agent",
+  "tool_use_id": "TOOL_USE_ID",
+  "transcript_path": "/TRANSCRIPT_PATH.jsonl"
+}

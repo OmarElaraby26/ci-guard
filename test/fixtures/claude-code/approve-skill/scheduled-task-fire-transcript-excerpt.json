@@ -1,0 +1,25 @@
+[
+  {
+    "content": "/ci-guard:approve merge 1",
+    "operation": "enqueue",
+    "type": "queue-operation"
+  },
+  {
+    "content": "Running scheduled task (Dec 13 9:30pm)",
+    "cron": "*/1 * * * *",
+    "isMeta": false,
+    "prompt": "/ci-guard:approve merge 1",
+    "subtype": "scheduled_task_fire",
+    "type": "system"
+  },
+  {
+    "isMeta": true,
+    "message": {
+      "content": "/ci-guard:approve merge 1",
+      "role": "user"
+    },
+    "promptSource": "system",
+    "queueSkipSlashCommands": true,
+    "type": "user"
+  }
+]

@@ -1,0 +1,15 @@
+{
+  "cwd": "/SCRATCH_PROJECT",
+  "hook_event_name": "PreToolUse",
+  "model": "claude-haiku-5-5",
+  "permission_mode": "bypassPermissions",
+  "prompt_id": "PROMPT_ID",
+  "session_id": "SESSION_ID",
+  "tool_input": {
+    "command": "exit 3",
+    "description": "Run exit 3 to confirm expected failure"
+  },
+  "tool_name": "Bash",
+  "tool_use_id": "TOOL_USE_ID",
+  "transcript_path": "/TRANSCRIPT_PATH.jsonl"
+}
