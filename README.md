@@ -17,7 +17,7 @@ Release: v0.1.0, the actions layer. The Claude Code plugin layer is planned for 
 Known limits of the L1 budget pre-check:
 
 - It is an estimate, not a billing total. It uses GitHub's per-job round-up rule and the prices in your config.
-- A repository token reads only its own repository. The included usage is account-wide, so set `budget.ci_reserve_usd` to cover your other private repositories.
+- The actions read usage for the current repository only (`budget.repos` is not used in v0.1.0). A repository token reads only its own repository. The included usage is account-wide, so set `budget.ci_reserve_usd` to cover your other private repositories.
 - A human can merge a PR in the web UI when `ci-ok` is green with the heavy tier skipped.
 - A failed or slow usage read runs every job. L0 is the hard stop.
 
@@ -70,6 +70,8 @@ Also set `on.pull_request.types` to include `opened`, `synchronize`, `reopened` 
 
 ### Pin by commit SHA
 
+The SHA in [examples/consumer](examples/consumer) is a placeholder until a follow-up change pins it to the v0.1.0 commit. Consumers pin the v0.1.0 commit SHA, not the placeholder.
+
 Pin ci-guard by the full 40-character commit SHA of the release tag, with the tag in a comment. The policy test rejects a tag or a branch when `require_sha_pins` is true. Find the SHA with `git ls-remote https://github.com/OmarElaraby26/ci-guard v0.1.0`.
 
 To keep pins current, enable Dependabot for the `github-actions` ecosystem in the consumer repository. It updates the SHA and the version comment together.
@@ -99,7 +101,7 @@ The file is `.github/ci-guard.json`. It is validated against [schema/ci-guard.sc
 | `max_timeout_minutes` | no | Highest allowed `timeout-minutes` on any job. Default 60. |
 | `require_sha_pins` | no | Require a full SHA on every remote `uses:`. Default true. |
 | `protected_files` | yes | Globs for the config file, workflows and local actions. |
-| `budget` | yes | `amount_usd`, `warn_pct`, `block_pct`; optional `period`, `repos`, `ci_reserve_usd`, `prices_usd_per_minute`, `ci_deadline_seconds`. |
+| `budget` | yes | `amount_usd`, `warn_pct`, `block_pct`; optional `period`, `repos` (not read by the v0.1.0 actions, which count only the current repository; the plugin uses it), `ci_reserve_usd`, `prices_usd_per_minute`, `ci_deadline_seconds`. |
 | `review`, `throwaway_branch_globs`, `allowed_labels`, `mcp_github_servers`, `approvals`, `budget.plugin_*` | no | Read by the plugin layer only (v0.2.0). The v0.1.0 actions accept them and ignore them. |
 
 Glob rules: `*` matches within one path segment, `**/` matches zero or more directories, a bare `**` matches anything, and the rest is literal.
