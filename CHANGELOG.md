@@ -2,6 +2,13 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-13
+
+### Fixed
+
+- The budget pre-check no longer counts jobs on self-hosted or third-party runners, and no longer prices an unidentified runner at the highest rate (#14). Only jobs with a standard GitHub-hosted label count. The guard warning names the labels it excluded.
+- The usage cache key moved to `ci-guard-usage-v2-`, so entries priced by v0.1.0 are not reused.
+
 ## [0.1.0] - 2026-12-13
 
 First release. It ships the GitHub Actions layer only. The Claude Code plugin is planned for v0.2.0.

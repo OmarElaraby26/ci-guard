@@ -17,8 +17,8 @@ function makeCache(now) {
   if (!dir || !actionsCache.isFeatureAvailable()) return null;
   const file = `${dir}/ci-guard-usage.json`;
   const month = periodId(now);
-  const primary = `ci-guard-usage-${month}-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT ?? 1}`;
-  const prefix = `ci-guard-usage-${month}-`;
+  const primary = `ci-guard-usage-v2-${month}-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT ?? 1}`;
+  const prefix = `ci-guard-usage-v2-${month}-`;
   return {
     async restore() {
       const matched = await actionsCache.restoreCache([file], primary, [prefix]);

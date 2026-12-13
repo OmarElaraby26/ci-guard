@@ -83536,7 +83536,6 @@ var Stop = class extends Error {
 };
 async function readUsage({ http: http3, repos, budget, now, deadlineSeconds, entries = {}, clock = Date.now }) {
   const prices = { ...DEFAULTS.prices_usd_per_minute, ...budget?.prices_usd_per_minute };
-  const maxPrice = Math.max(...Object.values(prices));
   const startedAt = clock();
   const deadlineAt = startedAt + deadlineSeconds * 1e3;
   const known = sanitizeEntries(entries);
@@ -83579,11 +83578,11 @@ async function readUsage({ http: http3, repos, budget, now, deadlineSeconds, ent
     const minutes = jobMinutes(job);
     if (minutes === null) return null;
     const cls = runnerClass(job.labels);
-    if (cls === null && minutes > 0) {
-      for (const l of job.labels ?? []) unknownLabels.add(String(l));
-      return minutes * maxPrice;
+    if (cls === null) {
+      if (minutes > 0) for (const l of job.labels ?? []) unknownLabels.add(String(l));
+      return 0;
     }
-    return minutes * (cls ? prices[cls] : 0);
+    return minutes * prices[cls];
   }
   try {
     const since = encodeURIComponent(`>=${periodStart(now)}`);
@@ -83881,7 +83880,7 @@ async function runGuard({ ctx, inputs, fs: fs8, git, http: http3, cache: cache2,
         note("warning", `usage cache save failed: ${err.message}`);
       }
     }
-    if (usage.unknownLabels.length) note("warning", `unknown runner labels priced at the highest rate: ${usage.unknownLabels.join(", ")}`);
+    if (usage.unknownLabels.length) note("warning", `jobs on runners not identified as GitHub-hosted are excluded from the estimate; runner labels: ${usage.unknownLabels.join(", ")}`);
     if (usage.state === "unknown") {
       note("warning", `Actions usage is unknown (${usage.reason}); every job runs`);
     } else {
@@ -83928,8 +83927,8 @@ function makeCache(now) {
   if (!dir || !isFeatureAvailable()) return null;
   const file = `${dir}/ci-guard-usage.json`;
   const month = periodId(now);
-  const primary = `ci-guard-usage-${month}-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT ?? 1}`;
-  const prefix2 = `ci-guard-usage-${month}-`;
+  const primary = `ci-guard-usage-v2-${month}-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT ?? 1}`;
+  const prefix2 = `ci-guard-usage-v2-${month}-`;
   return {
     async restore() {
       const matched = await restoreCache([file], primary, [prefix2]);

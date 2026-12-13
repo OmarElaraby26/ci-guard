@@ -13,7 +13,18 @@ export function periodId(date) {
   return date.toISOString().slice(0, 7);
 }
 
-/** Runner class from job labels (design 7.4). Returns null for an unknown class. */
+/**
+ * Runner class from job labels (design 7.4). Returns null for an unknown class.
+ *
+ * The jobs API documents `labels` for every job ("List jobs for a workflow run",
+ * https://docs.github.com/en/rest/actions/workflow-jobs). It documents no field that marks
+ * a runner as GitHub-hosted: `runner_group_name` and `runner_name` carry only a type.
+ * So a job counts as GitHub-hosted only when a label is a standard GitHub-hosted label
+ * (ubuntu-*, windows-*, macos-*; https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+ * GitHub does not bill self-hosted runners
+ * (https://docs.github.com/en/billing/managing-billing-for-your-products/managing-billing-for-github-actions/about-billing-for-github-actions),
+ * and a third-party runner has its own label, which is unknown here.
+ */
 export function runnerClass(labels) {
   const lower = (labels ?? []).map((l) => String(l).toLowerCase());
   if (lower.includes('self-hosted')) return 'self-hosted';
@@ -67,7 +78,6 @@ class Stop extends Error {
  */
 export async function readUsage({ http, repos, budget, now, deadlineSeconds, entries = {}, clock = Date.now }) {
   const prices = { ...DEFAULTS.prices_usd_per_minute, ...budget?.prices_usd_per_minute };
-  const maxPrice = Math.max(...Object.values(prices));
   const startedAt = clock();
   const deadlineAt = startedAt + deadlineSeconds * 1000;
   const known = sanitizeEntries(entries);
@@ -115,11 +125,12 @@ export async function readUsage({ http, repos, budget, now, deadlineSeconds, ent
     const minutes = jobMinutes(job);
     if (minutes === null) return null;
     const cls = runnerClass(job.labels);
-    if (cls === null && minutes > 0) {
-      for (const l of job.labels ?? []) unknownLabels.add(String(l));
-      return minutes * maxPrice;
+    if (cls === null) {
+      // Not provably GitHub-hosted: excluded from the estimate and reported.
+      if (minutes > 0) for (const l of job.labels ?? []) unknownLabels.add(String(l));
+      return 0;
     }
-    return minutes * (cls ? prices[cls] : 0);
+    return minutes * prices[cls];
   }
 
   try {

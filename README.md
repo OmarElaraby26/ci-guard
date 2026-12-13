@@ -17,6 +17,8 @@ Release: v0.1.0, the actions layer. The Claude Code plugin layer is planned for 
 Known limits of the L1 budget pre-check:
 
 - It is an estimate, not a billing total. It uses GitHub's per-job round-up rule and the prices in your config.
+- Only GitHub-hosted runner minutes count. A job counts when one of its `labels` is a standard GitHub-hosted label: `ubuntu-*`, `windows-*` or `macos-*` ([GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)). The jobs API documents `labels` but no field that marks a runner as GitHub-hosted ([workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs)). GitHub does not bill self-hosted runners ([Actions billing](https://docs.github.com/en/billing/managing-billing-for-your-products/managing-billing-for-github-actions/about-billing-for-github-actions)). A job on a `self-hosted` label uses the `self-hosted` price (default 0). A job on any other label, such as a third-party runner, is excluded from the estimate and its labels appear in the guard warning. The estimate never prices an unknown runner.
+- The warning appears when the guard reads the job. Later runs reuse the cached cost, so they do not repeat it.
 - The actions read usage for the current repository only (`budget.repos` is not used in v0.1.0). A repository token reads only its own repository. The included usage is account-wide, so set `budget.ci_reserve_usd` to cover your other private repositories.
 - A human can merge a PR in the web UI when `ci-ok` is green with the heavy tier skipped.
 - A failed or slow usage read runs every job. L0 is the hard stop.
