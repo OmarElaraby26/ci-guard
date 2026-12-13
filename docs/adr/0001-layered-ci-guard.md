@@ -1,6 +1,6 @@
 # ADR-0001: Layered CI guard as GitHub actions plus a Claude Code plugin
 
-**Status**: Accepted
+**Status**: Accepted. Decision 7 is superseded by [ADR-0002](0002-typed-command-approvals.md).
 **Date**: 2026-12-12 (revised 2026-12-13)
 **Deciders**: Repository owner, Tech Lead (author), Solution Architect (reviewer)
 **Technical Area**: CI/CD, developer tooling
@@ -18,7 +18,7 @@ Option ids in this record use two-letter prefixes (PK, US, ME, RS, HA, PL). They
 - The target case is a private repository on GitHub Free. Branch protection there needs GitHub Pro, so GitHub cannot block a merge.
 - No fine-grained token is assumed. The billing usage API needs the "Plan" user permission of a fine-grained token ([permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)). So usage must come from the Actions API.
 - The GitHub Free plan includes $12 of Actions compute a month, which equals 2,000 Linux 2-core minutes at $0.006 a minute. GitHub rounds each job up to a whole minute ([runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing)).
-- The agent pushes with the owner's account. GitHub cannot tell an agent action from an owner action. Human approval must therefore come from Claude Code's own question menu.
+- The agent pushes with the owner's account. GitHub cannot tell an agent action from an owner action. Human approval must therefore come from Claude Code's own question menu (superseded by ADR-0002: a typed plugin command).
 - Advisory rules and model-typeable overrides are out of bounds.
 
 ## Decision
@@ -29,7 +29,7 @@ Option ids in this record use two-letter prefixes (PK, US, ME, RS, HA, PL). They
 4. Write one core library in JavaScript. The guard action and the plugin both use it. There is one class evaluator and one usage reader.
 5. Read usage from the Actions API: `GITHUB_TOKEN` with `actions: read` in CI, the user's `gh` login in the plugin. Round each job up to a whole minute and price it by runner class.
 6. Make the review signal a verdict record that the plugin writes itself. The plugin replaces the reviewer agent's prompt with a fixed prompt that names the PR, the live head SHA and a fresh nonce. A PostToolUse hook records the verdict only when the reviewer's last line repeats that nonce and SHA and the head has not moved. A `CHANGES_REQUESTED` verdict is sticky for its head, and one reviewer run per PR is open at a time. No GitHub `APPROVED` review, second account or GitHub App counts.
-7. Take every human approval through Claude Code's `AskUserQuestion` menu, recorded by a plugin PostToolUse hook. No environment variable, flag or file is an override.
+7. Superseded by ADR-0002. Originally: take every human approval through Claude Code's `AskUserQuestion` menu, recorded by a plugin PostToolUse hook. Now: a person types `/ci-guard:approve`, and a `UserPromptExpansion` hook records it. No environment variable, flag or file is an override.
 8. Block every agent write to the default branch with a default-deny rule. In a guarded repository, every `gh` write subcommand, non-GET REST call and GraphQL mutation is denied unless it is on a minimal allow list. A push is allowed only when the gate can list every destination ref from the effective git config and none is the default branch. The gate M merge is the one permitted write to the default branch. A guarded repository that loses its config fails closed until a human `remove-guard` approval.
 9. Ship no piece that depends on another agent framework. Close the earlier framework-hook implementation unmerged and move its generic logic and test cases into the plugin.
 
@@ -86,7 +86,7 @@ Option ids in this record use two-letter prefixes (PK, US, ME, RS, HA, PL). They
 |--------|------|------|
 | ME1. Branch protection with `ci-ok` required | Server-side. Covers every merger | Needs GitHub Pro on a private repository |
 | ME2. Make the repository public | Free branch protection and free Actions minutes | Exposes a private product. Not an option for the target case |
-| ME3. Plugin merge gate, a block on agent writes to the default branch, and a per-PR human menu approval (chosen) | Mechanical for every agent merge and default-branch write in Claude Code | A human merge in the web UI is not covered |
+| ME3. Plugin merge gate, a block on agent writes to the default branch, and a per-PR human menu approval (chosen. The approval channel is superseded by ADR-0002) | Mechanical for every agent merge and default-branch write in Claude Code | A human merge in the web UI is not covered |
 
 ### Review signal
 
@@ -106,7 +106,7 @@ The threat is the build model on the same disk as every credential.
 |--------|------|------|
 | HA1. Environment variable or flag | Simple | The model can type it |
 | HA2. Typed skill that writes a marker | Simple | The model can run the same write |
-| HA3. `AskUserQuestion` menu, recorded by a PostToolUse hook (chosen) | The human's selection is the approval. The recorder ignores a call whose `answers` field was pre-filled by a hook, and checks the full question shape | Same trust level as any file on a shared disk. An SDK host can answer |
+| HA3. `AskUserQuestion` menu, recorded by a PostToolUse hook (chosen, then superseded by ADR-0002) | The human's selection is the approval. The recorder ignores a call whose `answers` field was pre-filled by a hook, and checks the full question shape | Same trust level as any file on a shared disk. An SDK host can answer |
 
 ### Plugin language
 
@@ -136,3 +136,4 @@ The threat is the build model on the same disk as every credential.
 | 2026-12-13 | Revised after second review: default-deny for GitHub writes (decision 8), sticky `CHANGES_REQUESTED` and one reviewer run per PR (RS5) | Tech Lead (Hisham) |
 | 2026-12-13 | Revised after third review: a push is allowed only when every destination is listed from the effective git config (decision 8) | Tech Lead (Hisham) |
 | 2026-12-13 | Accepted after Solution Architect and code review approval. Option ids renamed to avoid collisions, private references removed | Tech Lead (Hisham) |
+| 2026-12-13 | Decision 7 superseded by ADR-0002 after the payload verification in #3 (#10) | Tech Lead (Hisham) |
