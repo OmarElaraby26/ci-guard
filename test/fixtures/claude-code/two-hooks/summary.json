@@ -1,0 +1,30 @@
+[
+  {
+    "config": "pAB",
+    "hookA_start_ms": 0,
+    "hookB_start_ms": 0,
+    "hookB_runtime_ms": 1009,
+    "hookA_saw_answers": false
+  },
+  {
+    "config": "pBA",
+    "hookA_start_ms": 1,
+    "hookB_start_ms": 0,
+    "hookB_runtime_ms": 1010,
+    "hookA_saw_answers": false
+  },
+  {
+    "config": "xAB",
+    "hookA_start_ms": 0,
+    "hookB_start_ms": 30,
+    "hookB_runtime_ms": 1018,
+    "hookA_saw_answers": false
+  },
+  {
+    "config": "xBA",
+    "hookA_start_ms": 1,
+    "hookB_start_ms": 0,
+    "hookB_runtime_ms": 1022,
+    "hookA_saw_answers": false
+  }
+]

@@ -4,7 +4,7 @@
 
 T2, T3 and T5 pass. T1 fails for design section 10.5 check 5: a human answer also fills `tool_input.answers`. T2 passes with one condition that changes design section 10.4 step 1.
 
-Affected design sections: 10.4 step 1 (T2 condition), 10.4 step 5 (read lag), 10.5 check 5 and section 16 (T1). Section 10.5 returns to the Solution Architect before the plugin build starts.
+Affected design sections: 10.4 step 1 (T2 condition), 10.4 step 5 (read lag), 10.5 check 5 and section 16 (T1). Section 10.5 returns to the Solution Architect before the plugin build starts. The two-hook test shows that recording the PreToolUse state cannot replace check 5.
 
 | Task | Result | Fixture |
 |------|--------|---------|
@@ -114,19 +114,56 @@ Comparison of the PostToolUse `tool_input` keys:
 | Human in the UI (T1) | `annotations`, `answers`, `questions` |
 | PreToolUse hook `updatedInput` (T3) | `answers`, `questions` |
 
-The PreToolUse payload separates the two cases. Before the tool runs, a human path has no `answers`. A model that supplies `answers` in its own call has them in the PreToolUse payload.
+The PreToolUse payload separates a human answer from an answer that the model wrote into its own call. It does not separate a human answer from an answer that a hook adds. See the follow-up section.
+
+Options for the Solution Architect are in the section "T1 follow-up: two PreToolUse hooks". Recording the PreToolUse state alone does not work.
+
+## T1 follow-up: two PreToolUse hooks
+
+The question: can a recorder hook A see `answers` that another hook B adds through `updatedInput`? If it can, "record the PreToolUse state" could be the control for check 5.
+
+Setup, with the scripts in `test/harness/two-hooks.sh`:
+
+- Hook A logs the PreToolUse input.
+- Hook B waits one second, then adds `answers` through `updatedInput`.
+- Four configurations ran, each once, in an interactive session with no human input.
+
+| Config | A source | B source | Order of registration |
+|--------|----------|----------|-----------------------|
+| `pAB` | project settings | project settings | A, B |
+| `pBA` | project settings | project settings | B, A |
+| `xAB` | project settings | plugin | not applicable |
+| `xBA` | plugin | project settings | not applicable |
+
+Results, identical in all four configurations:
+
+- Hook A did not see `answers`. Its input matched the original call.
+- A and B started within 0 to 1 ms of each other, except `xAB`, where B started 30 ms after A. Hook B ran for about 1,010 ms. Hook A finished long before B. So the hooks ran in parallel, in either registration order, and across sources.
+- The tool ran with the answers from B and showed no menu.
+- PostToolUse `tool_input` held `answers` and `questions`. It did not hold `annotations`.
+
+The hooks documentation agrees on parallel execution: "When an event fires, its matching hooks run in parallel" (section Hook handler fields). It does not say how `updatedInput` from two hooks combines. `updatedInput` "Replaces the entire input object" (PreToolUse decision control). No documentation says that one hook sees the output of another.
+
+Conclusion: a PreToolUse recorder cannot see `answers` added by another hook. Parallel hooks each receive the original input. The control "record the PreToolUse state" does not detect a hook-supplied answer.
+
+What still distinguishes the two cases:
+
+| Case | PostToolUse `tool_input` keys |
+|------|-------------------------------|
+| Human in the UI (T1) | `annotations`, `answers`, `questions` |
+| Hook-supplied (T3 and the four runs above) | `answers`, `questions` |
+
+The `annotations` key is the only observed difference. It is not documented. It appeared in one human run and was absent in five hook runs.
 
 Options for the Solution Architect:
 
-1. Record in PreToolUse. The `approval-recorder` stores `tool_use_id` and whether `tool_input.answers` was absent. The PostToolUse hook then writes a record only for a call stored as absent. `tool_use_id` is the same in both events.
-2. Also require `annotations` in the PostToolUse payload. This was a difference in one run. It is an undocumented field, so use it as a second signal and not as the control.
+1. Use `annotations` as the signal. Test more human cases first: multi-select, a free-text answer, several questions, and a later Claude Code version. Pin the behaviour with a fixture test in CI.
+2. Treat a hook-supplied answer as a configuration problem. A second hook can only exist in a settings file or a plugin. Protection rule P2 already covers settings and the plugin folder, so the recorder cannot stop a hook that the user installs. The residual risk then needs a line in section 12.
+3. Use a channel that is not `AskUserQuestion` for the approval.
 
-Limits of both options:
-
-- A PreToolUse hook sees the input before any other hook rewrites it. This was not tested with two hooks. A second hook that adds `answers` through `updatedInput` may therefore not show in the stored PreToolUse payload. Test two PreToolUse hooks before the redesign relies on option 1.
-- `duration_ms` was 2 for the human answer. It is not a usable signal.
+The two options are not exclusive. Option 1 plus 2 gives a detector and a backstop.
 
 ## Limits
 
-- One run per test. T1 ran once, with one human answer. The model was `claude-haiku-5-5`. The default `run_in_background` behaviour could depend on the version or the model.
+- One run per test. T1 ran once, with one human answer. Each two-hook configuration ran once. The model was `claude-haiku-5-5`. The default `run_in_background` behaviour could depend on the version or the model.
 - The read lag was observed once.
