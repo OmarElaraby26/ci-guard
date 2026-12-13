@@ -1,0 +1,203 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import nodefs from 'node:fs';
+import { runGuard } from '../../src/actions/guard/run.js';
+import { jsonFixture, recordedHttp } from '../helpers.js';
+
+const ROOT = new URL('../../examples/consumer', import.meta.url).pathname;
+const REPO = 'example-org/app';
+const NOW = new Date('2026-12-13T12:00:00Z');
+const api = jsonFixture('core/usage-api.json');
+
+const realFs = {
+  readText: (p) => nodefs.readFileSync(p, 'utf8'),
+  listDir: (p) => (nodefs.existsSync(p) ? nodefs.readdirSync(p) : []),
+  exists: (p) => nodefs.existsSync(p),
+};
+
+function usageRoutes(scale = 1) {
+  const r = { [`/repos/${REPO}/actions/runs?created=%3E%3D2026-12-01`]: { workflow_runs: [{ id: 1, run_attempt: 1, status: 'completed' }] } };
+  // one job of `scale` minutes on linux: scale * 0.006 dollars
+  r[`/repos/${REPO}/actions/runs/1/jobs?filter=all`] = {
+    jobs: [{ run_attempt: 1, labels: ['ubuntu-latest'], started_at: '2026-12-01T00:00:00Z', completed_at: new Date(Date.UTC(2026, 11, 1, 0, scale)).toISOString() }],
+  };
+  return r;
+}
+
+function go(over = {}) {
+  return runGuard({
+    ctx: { event: 'pull_request', repository: REPO, draft: false, now: NOW, ...over.ctx },
+    inputs: { config: '.github/ci-guard.json', root: ROOT, ...over.inputs },
+    fs: over.fs ?? realFs,
+    git: over.git ?? { diffNames: () => ['src/index.js'] },
+    http: over.http ?? recordedHttp(usageRoutes(1)),
+    cache: over.cache ?? null,
+  });
+}
+const levels = (res, level) => res.notes.filter((n) => n.level === level).map((n) => n.message);
+
+test('ready pull request with a code change runs every job', async () => {
+  const r = await go();
+  assert.equal(r.failed, null);
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'e2e']);
+  assert.deepEqual(JSON.parse(r.outputs.required), ['lint', 'test', 'e2e']);
+  assert.deepEqual(JSON.parse(r.outputs.classes), ['full']);
+  assert.equal(r.outputs.budget_state, 'ok');
+  assert.equal(r.outputs.usage_usd, '0.0060');
+  assert.deepEqual(JSON.parse(r.outputs.budget_skipped), []);
+});
+
+test('docs-only change runs lint', async () => {
+  const r = await go({ git: { diffNames: () => ['README.md'] } });
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint']);
+});
+
+test('draft pull request runs the fast tier and reads no usage', async () => {
+  const log = [];
+  const r = await go({ ctx: { draft: true }, http: recordedHttp(usageRoutes(), log) });
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test']);
+  assert.equal(log.length, 0);
+  assert.equal(r.outputs.usage_usd, '');
+});
+
+test('push runs every job', async () => {
+  const r = await go({ ctx: { event: 'push' } });
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'e2e']);
+  assert.deepEqual(JSON.parse(r.outputs.classes), []);
+});
+
+test('budget warn: annotation, every job still runs', async () => {
+  // example config base: 12 - 1.2 = 10.8 ; warn at 8.64 ; 1500 minutes = 9.00
+  const r = await go({ http: recordedHttp(usageRoutes(1500)) });
+  assert.equal(r.outputs.budget_state, 'warn');
+  assert.match(levels(r, 'warning')[0], /CI budget at 83 percent/);
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'e2e']);
+});
+
+test('budget block on a pull request: heavy skipped, job not failed', async () => {
+  const r = await go({ http: recordedHttp(usageRoutes(1700)) }); // 10.20 = 94 percent
+  assert.equal(r.outputs.budget_state, 'block');
+  assert.equal(r.failed, null);
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test']);
+  assert.deepEqual(JSON.parse(r.outputs.required), ['lint', 'test']);
+  assert.deepEqual(JSON.parse(r.outputs.budget_skipped), ['e2e']);
+  assert.ok(levels(r, 'warning').some((m) => /heavy tier skipped: CI budget/.test(m)));
+});
+
+test('budget block on a push keeps every job', async () => {
+  const r = await go({ ctx: { event: 'push' }, http: recordedHttp(usageRoutes(1700)) });
+  assert.equal(r.outputs.budget_state, 'block');
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'e2e']);
+  assert.deepEqual(JSON.parse(r.outputs.budget_skipped), []);
+});
+
+test('T4 fallback: token rejected -> usage unknown, warning, every job runs', async () => {
+  const http = { get: async () => ({ status: 403, json: { message: 'Resource not accessible by integration' } }) };
+  const r = await go({ http });
+  assert.equal(r.failed, null);
+  assert.equal(r.outputs.budget_state, 'unknown');
+  assert.equal(r.outputs.usage_usd, '');
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'e2e']);
+  assert.match(levels(r, 'warning').join('\n'), /usage is unknown \(http 403\)/);
+});
+
+test('unreadable changed files: warning, default class runs', async () => {
+  const r = await go({ git: { diffNames: () => { throw new Error('bad revision HEAD^1'); } } });
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'e2e']);
+  assert.match(levels(r, 'warning').join('\n'), /fetch-depth 2/);
+});
+
+test('unknown runner labels are reported', async () => {
+  const routes = usageRoutes();
+  routes[`/repos/${REPO}/actions/runs/1/jobs?filter=all`].jobs[0].labels = ['gpu-large'];
+  const r = await go({ http: recordedHttp(routes) });
+  assert.match(levels(r, 'warning').join('\n'), /unknown runner labels.*gpu-large/);
+});
+
+test('invalid config fails the job with every error and sets no outputs', async () => {
+  const fs = { ...realFs, readText: (p) => (p.endsWith('ci-guard.json') ? '{"version":1,"oops":true}' : realFs.readText(p)) };
+  const r = await go({ fs });
+  assert.equal(r.failed, 'config file is invalid');
+  assert.deepEqual(r.outputs, {});
+  assert.ok(levels(r, 'error').some((m) => /unknown key "oops"/.test(m)));
+});
+
+test('a missing or unparseable config fails the job', async () => {
+  const missing = await go({ inputs: { config: 'nope.json' } });
+  assert.match(missing.failed, /cannot read config nope.json/);
+  const bad = await go({ fs: { ...realFs, readText: () => '{' } });
+  assert.match(bad.failed, /cannot read config/);
+});
+
+test('a policy violation fails the job and names the rule', async () => {
+  const weak = nodefs.readFileSync(new URL('../fixtures/p1/rule6.yml', import.meta.url), 'utf8');
+  const fs = { ...realFs, readText: (p) => (p.endsWith('workflows/ci.yml') ? weak : realFs.readText(p)) };
+  const r = await go({ fs });
+  assert.match(r.failed, /1 policy violation/);
+  assert.ok(levels(r, 'error').some((m) => /P1 rule 6/.test(m)));
+  assert.ok(r.outputs.jobs, 'outputs are still set');
+});
+
+test('a local action that is not protected fails P1 rule 10', async () => {
+  const fs = {
+    ...realFs,
+    listDir: (p) => (p.endsWith('.github/actions') ? ['setup'] : realFs.listDir(p)),
+    exists: (p) => p.endsWith('setup/action.yml') || realFs.exists(p),
+  };
+  const cfg = JSON.parse(realFs.readText(`${ROOT}/.github/ci-guard.json`));
+  cfg.protected_files = ['.github/workflows/**', '.github/ci-guard.json'];
+  const fs2 = { ...fs, readText: (p) => (p.endsWith('ci-guard.json') ? JSON.stringify(cfg) : realFs.readText(p)) };
+  const r = await go({ fs: fs2 });
+  assert.ok(levels(r, 'error').some((m) => /P1 rule 10.*actions\/setup/.test(m)));
+});
+
+function memoryCache(initial) {
+  const state = { saved: null, restores: 0 };
+  return {
+    state,
+    async restore() { state.restores += 1; return initial ? { entries: initial, hit: true } : { entries: null, hit: false }; },
+    async save(e) { state.saved = e; },
+  };
+}
+
+test('usage cache: miss then save of the cumulative entry', async () => {
+  const cache = memoryCache(null);
+  const r = await go({ cache });
+  assert.equal(r.outputs.usage_cache, 'miss');
+  assert.deepEqual(Object.keys(cache.state.saved), [`${REPO}:1:1`]);
+});
+
+test('usage cache: hit skips the job request', async () => {
+  const log = [];
+  const cache = memoryCache({ [`${REPO}:1:1`]: 0.006 });
+  const r = await go({ cache, http: recordedHttp(usageRoutes(), log) });
+  assert.equal(r.outputs.usage_cache, 'hit');
+  assert.equal(log.filter((p) => p.includes('/jobs')).length, 0);
+  assert.equal(r.outputs.usage_usd, '0.0060');
+  assert.equal(cache.state.saved, null, 'an unchanged entry is not saved again');
+});
+
+test('usage cache: a hit that learned new attempts saves the larger entry', async () => {
+  const cache = memoryCache({ [`${REPO}:9:1`]: 0.5 });
+  await go({ cache });
+  assert.deepEqual(Object.keys(cache.state.saved).sort(), [`${REPO}:1:1`, `${REPO}:9:1`]);
+});
+
+test('usage cache errors never fail the job', async () => {
+  const cache = { restore: async () => { throw new Error('cache service down'); }, save: async () => { throw new Error('unreachable'); } };
+  const r = await go({ cache });
+  assert.equal(r.failed, null);
+  assert.equal(r.outputs.usage_cache, 'error');
+  assert.match(levels(r, 'warning').join('\n'), /cache restore failed/);
+});
+
+test('a cache save failure is a warning', async () => {
+  const cache = { restore: async () => ({ entries: null, hit: false }), save: async () => { throw new Error('reserve failed'); } };
+  const r = await go({ cache });
+  assert.equal(r.failed, null);
+  assert.match(levels(r, 'warning').join('\n'), /cache save failed/);
+});
+
+test('api fixture file is still the shape the tests assume', () => {
+  assert.ok(Array.isArray(api.runs.workflow_runs));
+});
