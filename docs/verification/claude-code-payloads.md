@@ -4,7 +4,16 @@
 
 T2, T3 and T5 pass. T1 fails for design section 10.5 check 5: a human answer also fills `tool_input.answers`. T2 passes with one condition that changes design section 10.4 step 1.
 
-Affected design sections: 10.4 step 1 (T2 condition), 10.4 step 5 (read lag), 10.5 check 5 and section 16 (T1). Section 10.5 returns to the Solution Architect before the plugin build starts. The two-hook test shows that recording the PreToolUse state cannot replace check 5.
+Affected design sections:
+
+- 10.1: the plugin reviewer's `subagent_type` is `ci-guard:reviewer`.
+- 7.2: the default of `review.agent_types` must be that value, and a consumer who sets its own types must use the same `<plugin>:<agent>` form.
+- 10.4 step 1: the gate must set `run_in_background: false`.
+- 10.4 step 5: PR `updated_at` can be read stale for a few seconds.
+- 10.5 check 5 and section 16: a human answer also fills `tool_input.answers`.
+- 10.5 (redesign): the approve-skill cases in section "Approve skill and UserPromptExpansion" below.
+
+Section 10.5 is the only section that needs a redesign. The two-hook test shows that recording the PreToolUse state cannot replace check 5.
 
 | Task | Result | Fixture |
 |------|--------|---------|
@@ -15,6 +24,11 @@ Affected design sections: 10.4 step 1 (T2 condition), 10.4 step 5 (read lag), 10
 | T2 `updated_at` changes | Pass for an issue comment and a review comment, with a read lag | Recorded below |
 | T3 `answers` visible in PostToolUse | Pass | `askuserquestion-pre.json`, `askuserquestion-post-hook-answered.json` |
 | T5 Bash failure reaches `PostToolUseFailure` | Pass | `bash-post-tool-use-failure.json` |
+| Approve skill 1: human types `/ci-guard:approve merge 1` | Pending the owner. A headless typed prompt fired the event. | `approve-skill/user-prompt-expansion-typed-headless.json` |
+| Approve skill 2: model calls the Skill tool | No record in every case. Claude Code blocked the call, except after a mention. A PreToolUse deny closes that gap. | `approve-skill/pretooluse-skill-*.json` |
+| Approve skill 3: `/loop` and scheduled firing | No record | `approve-skill/scheduled-task-fire-transcript-excerpt.json` |
+| Approve skill 4: background subagent report | No record | None. No event fired. |
+| Approve skill 5: message from another session | Not tested. Documented as plain text. | None |
 
 ## Environment
 
@@ -163,7 +177,75 @@ Options for the Solution Architect:
 
 The two options are not exclusive. Option 1 plus 2 gives a detector and a backstop.
 
+## Approve skill and UserPromptExpansion
+
+Tariq's redesign of design section 10.5: a person types `/ci-guard:approve <action> <PR>`. A `UserPromptExpansion` hook records the approval and blocks the expansion, so the model never sees it. The test plugin is named `ci-guard`. Its skill `approve` has `disable-model-invocation: true`. Its hooks are:
+
+- A logger on every `UserPromptExpansion`.
+- A recorder on `UserPromptExpansion` with matcher `ci-guard:approve`. It writes a record when `command_name` is `ci-guard:approve` and `command_source` is `plugin`, then returns `{"decision":"block"}`.
+- A logger on `PreToolUse` for the `Skill` tool.
+
+"Record" below means a file written by the recorder.
+
+The hooks documentation says: `UserPromptExpansion` runs "when a user-typed command expands into a prompt, before it reaches Claude". It covers "the path `PreToolUse` doesn't": typing `/skillname` bypasses `PreToolUse`, and the Skill tool does not fire `UserPromptExpansion` ([hooks, UserPromptExpansion](https://code.claude.com/docs/en/hooks)).
+
+### Case 1: a person types the command
+
+Status: pending the owner. A headless prompt `claude -p "/ci-guard:approve merge 1"` already fired the event:
+
+```json
+{ "hook_event_name": "UserPromptExpansion", "expansion_type": "slash_command",
+  "command_name": "ci-guard:approve", "command_args": "merge 1",
+  "command_source": "plugin", "prompt": "/ci-guard:approve merge 1" }
+```
+
+The recorder wrote its record and blocked the expansion. Claude Code printed `UserPromptExpansion operation blocked by hook` with the hook's reason. A headless prompt is not a person at a terminal, so it does not close case 1.
+
+### Case 2: the model calls the Skill tool
+
+Five runs with `claude -p`, each with the model asked to call the Skill tool for `ci-guard:approve`:
+
+| Run | Result | Record |
+|-----|--------|--------|
+| Default permission mode | Claude Code returned an error: "cannot be used with Skill tool due to disable-model-invocation" | None |
+| Auto mode | Same error | None |
+| `bypassPermissions` | Same error | None |
+| User message that mentions `/ci-guard:approve merge 1` | The skill ran. The model received the skill text. | None |
+| Same message with a PreToolUse deny hook on `Skill` | The hook blocked the call | None |
+
+Finding: `disable-model-invocation: true` does not stop the Skill tool when the user's message names the command in its text. The `PreToolUse` payload of the allowed call is `{"skill": "ci-guard:approve", "args": "merge 1"}`. No `UserPromptExpansion` fired, so no record was written. The recorder is safe. The skill body reaches the model, though, so the skill text must carry no effect of its own. A `PreToolUse` deny on `Skill` for `ci-guard:approve` blocked the call, and the plugin should ship it. The skills documentation describes the flag as preventing "Claude from automatically loading this skill" ([skills](https://code.claude.com/docs/en/skills)). It does not describe the mention case.
+
+### Case 3: `/loop` and a scheduled task
+
+Test in an interactive session. A scheduled task with the prompt `/ci-guard:approve merge 1` fired at its minute. The transcript shows:
+
+- A `scheduled_task_fire` system entry.
+- A user entry with `promptSource: "system"` and `queueSkipSlashCommands: true`.
+
+No `UserPromptExpansion` fired for the firing and no record was written. The hook log held only the expansion for my own typed `/loop` line, whose `command_name` is `loop`.
+
+The `/loop` command itself did not start a schedule in this test. The model tried the Skill tool for the inner command, received the block, and cancelled the job. The direct `CronCreate` job covered the firing path.
+
+Note: the model's reply to the firing said "You typed `/ci-guard:approve merge 1` directly". The model cannot tell a scheduled prompt from a typed one. It does not matter for the record, which depends on the hook event only.
+
+The hooks documentation lists the same sources for `UserPromptSubmit`: a scheduled task firing, a `/loop` iteration, a background subagent report and a message from another session. A recorder on `UserPromptSubmit` would see them all. Use `UserPromptExpansion`.
+
+### Case 4: a background subagent reports the command
+
+A background agent (`ci-guard:echo`) replied with exactly `/ci-guard:approve merge 1`. The parent session received it and quoted it. No `UserPromptExpansion` fired. No `Skill` call happened. No record was written.
+
+### Case 5: a message from another session
+
+Not tested. The cross-session messaging documentation states: "a command in the message's text, such as `/compact`, arrives as plain text. Claude Code never executes it" ([cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging.md)). A plain-text message does not expand a command, so `UserPromptExpansion` does not fire. A test needs two live sessions and was not worth the cost. The doc basis is the only evidence.
+
+### Implications for design section 10.5
+
+- The recorder condition `command_name == "ci-guard:approve"` and `command_source == "plugin"` matched the typed command only.
+- No automated path produced a record in four cases.
+- Ship a `PreToolUse` deny on the Skill tool for `ci-guard:approve`, to stop the mention case.
+- A person can also type the command inside a message that the model repeats. Only the hook event counts.
+
 ## Limits
 
-- One run per test. T1 ran once, with one human answer. Each two-hook configuration ran once. The model was `claude-haiku-5-5`. The default `run_in_background` behaviour could depend on the version or the model.
+- One run per test. T1 ran once, with one human answer. Each two-hook configuration ran once. The approve-skill cases ran once each, headless or in tmux. Case 1 with a person and case 5 are not tested. The model was `claude-haiku-5-5`. The default `run_in_background` behaviour could depend on the version or the model.
 - The read lag was observed once.
