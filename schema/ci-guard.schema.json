@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/ci-guard/schema/ci-guard.schema.json",
+  "title": "ci-guard config file",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "workflow", "jobs", "classes", "default_class", "tiers", "protected_files", "budget"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "workflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "guard_job", "summary_job"],
+      "properties": {
+        "file": { "$ref": "#/$defs/relpath" },
+        "name": { "type": "string", "minLength": 1 },
+        "guard_job": { "$ref": "#/$defs/jobId" },
+        "summary_job": { "$ref": "#/$defs/jobId" }
+      }
+    },
+    "jobs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/jobId" } },
+    "classes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "globs", "jobs"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "additive": { "type": "boolean" },
+          "globs": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/glob" } },
+          "not_globs": { "type": "array", "items": { "$ref": "#/$defs/glob" } },
+          "jobs": { "type": "array", "items": { "$ref": "#/$defs/jobId" } }
+        }
+      }
+    },
+    "default_class": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "jobs"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "jobs": { "type": "array", "items": { "$ref": "#/$defs/jobId" } }
+      }
+    },
+    "tiers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fast", "heavy"],
+      "properties": {
+        "fast": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/jobId" } },
+        "heavy": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/jobId" } }
+      }
+    },
+    "max_timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 360, "default": 60 },
+    "require_sha_pins": { "type": "boolean", "default": true },
+    "protected_files": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/glob" } },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["amount_usd", "warn_pct", "block_pct"],
+      "properties": {
+        "amount_usd": { "type": "number", "exclusiveMinimum": 0 },
+        "warn_pct": { "type": "number", "minimum": 1, "maximum": 100 },
+        "block_pct": { "type": "number", "minimum": 1, "maximum": 100 },
+        "period": { "const": "calendar-month-utc" },
+        "repos": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$" } },
+        "ci_reserve_usd": { "type": "number", "minimum": 0 },
+        "prices_usd_per_minute": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "linux": { "type": "number", "minimum": 0 },
+            "windows": { "type": "number", "minimum": 0 },
+            "macos": { "type": "number", "minimum": 0 },
+            "self-hosted": { "type": "number", "minimum": 0 }
+          }
+        },
+        "ci_deadline_seconds": { "type": "number", "exclusiveMinimum": 0 },
+        "plugin_deadline_seconds": { "type": "number", "exclusiveMinimum": 0 },
+        "plugin_cache_ttl_seconds": { "type": "number", "minimum": 0 },
+        "plugin_stale_max_age_seconds": { "type": "number", "minimum": 0 }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "post_comment": { "type": "boolean" },
+        "pending_timeout_minutes": { "type": "number", "exclusiveMinimum": 0 },
+        "agent_types": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "agent_definitions": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/relpath" } }
+      }
+    },
+    "throwaway_branch_globs": { "type": "array", "items": { "$ref": "#/$defs/glob" } },
+    "allowed_labels": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+    "mcp_github_servers": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+    "approvals": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "expiry_hours": { "type": "number", "exclusiveMinimum": 0 } }
+    }
+  },
+  "$defs": {
+    "jobId": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" },
+    "relpath": { "type": "string", "minLength": 1, "pattern": "^[^/\\\\][^\\\\]*$" },
+    "glob": { "type": "string", "minLength": 1 }
+  }
+}

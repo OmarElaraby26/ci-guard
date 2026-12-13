@@ -1,0 +1,259 @@
+{
+  "config": {
+    "jobs": [
+      "lint",
+      "typecheck",
+      "test",
+      "build",
+      "audit",
+      "integration",
+      "e2e"
+    ],
+    "classes": [
+      {
+        "name": "manifest",
+        "additive": true,
+        "globs": [
+          "package.json",
+          "package-lock.json",
+          "**/package.json"
+        ],
+        "not_globs": [],
+        "jobs": [
+          "audit"
+        ]
+      },
+      {
+        "name": "docs-only",
+        "globs": [
+          "**/*.md",
+          "docs/**",
+          ".github/pull_request_template.md"
+        ],
+        "not_globs": [
+          "docs/fixtures/**"
+        ],
+        "jobs": [
+          "lint"
+        ]
+      }
+    ],
+    "default_class": {
+      "name": "full",
+      "jobs": [
+        "lint",
+        "typecheck",
+        "test",
+        "build",
+        "integration",
+        "e2e"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "docs only",
+      "files": [
+        "README.md",
+        "docs/guide.md"
+      ],
+      "classes": [
+        "docs-only"
+      ],
+      "jobs": [
+        "lint"
+      ]
+    },
+    {
+      "name": "nested markdown",
+      "files": [
+        "packages/a/CHANGELOG.md"
+      ],
+      "classes": [
+        "docs-only"
+      ],
+      "jobs": [
+        "lint"
+      ]
+    },
+    {
+      "name": "code change runs the full set",
+      "files": [
+        "src/index.ts"
+      ],
+      "classes": [
+        "full"
+      ],
+      "jobs": [
+        "lint",
+        "typecheck",
+        "test",
+        "build",
+        "integration",
+        "e2e"
+      ]
+    },
+    {
+      "name": "not_globs pull a doc path back to full",
+      "files": [
+        "docs/fixtures/sample.md"
+      ],
+      "classes": [
+        "full"
+      ],
+      "jobs": [
+        "lint",
+        "typecheck",
+        "test",
+        "build",
+        "integration",
+        "e2e"
+      ]
+    },
+    {
+      "name": "docs plus code is the union",
+      "files": [
+        "README.md",
+        "src/a.ts"
+      ],
+      "classes": [
+        "docs-only",
+        "full"
+      ],
+      "jobs": [
+        "lint",
+        "typecheck",
+        "test",
+        "build",
+        "integration",
+        "e2e"
+      ]
+    },
+    {
+      "name": "additive manifest adds audit and still defaults to full",
+      "files": [
+        "package.json",
+        "README.md"
+      ],
+      "classes": [
+        "manifest",
+        "docs-only",
+        "full"
+      ],
+      "jobs": [
+        "lint",
+        "typecheck",
+        "test",
+        "build",
+        "audit",
+        "integration",
+        "e2e"
+      ]
+    },
+    {
+      "name": "additive manifest alone falls to default too",
+      "files": [
+        "package.json"
+      ],
+      "classes": [
+        "manifest",
+        "full"
+      ],
+      "jobs": [
+        "lint",
+        "typecheck",
+        "test",
+        "build",
+        "audit",
+        "integration",
+        "e2e"
+      ]
+    },
+    {
+      "name": "nested manifest is additive",
+      "files": [
+        "packages/a/package.json",
+        "packages/a/README.md"
+      ],
+      "classes": [
+        "manifest",
+        "docs-only",
+        "full"
+      ],
+      "jobs": [
+        "lint",
+        "typecheck",
+        "test",
+        "build",
+        "audit",
+        "integration",
+        "e2e"
+      ]
+    },
+    {
+      "name": "empty list is the default class",
+      "files": [],
+      "classes": [
+        "full"
+      ],
+      "jobs": [
+        "lint",
+        "typecheck",
+        "test",
+        "build",
+        "integration",
+        "e2e"
+      ]
+    },
+    {
+      "name": "rename of a doc into code counts both paths",
+      "files": [
+        "docs/old.md",
+        "src/new.ts"
+      ],
+      "classes": [
+        "docs-only",
+        "full"
+      ],
+      "jobs": [
+        "lint",
+        "typecheck",
+        "test",
+        "build",
+        "integration",
+        "e2e"
+      ]
+    },
+    {
+      "name": "rename of code into docs counts both paths",
+      "files": [
+        "src/old.ts",
+        "docs/new.md"
+      ],
+      "classes": [
+        "full",
+        "docs-only"
+      ],
+      "jobs": [
+        "lint",
+        "typecheck",
+        "test",
+        "build",
+        "integration",
+        "e2e"
+      ]
+    },
+    {
+      "name": "a single star stays inside one segment",
+      "files": [
+        "docs/a/b.txt"
+      ],
+      "classes": [
+        "docs-only"
+      ],
+      "jobs": [
+        "lint"
+      ]
+    }
+  ]
+}
