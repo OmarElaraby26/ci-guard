@@ -22,6 +22,22 @@ for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
   });
 }
 
+test('P1 rule 5: a summary job without `if: always()` reports exactly rule 5', () => {
+  const vs = run(fixture('p1/rule5-no-always.yml'));
+  assert.deepEqual(rules(vs), [5], JSON.stringify(vs));
+  assert.match(vs[0].message, /if: always\(\)/);
+});
+
+test('P1 rule 5: a conditional `if` on the summary job is not `always()`', () => {
+  const text = fixture('p1/valid.yml').replace('    if: always()\n', "    if: github.event_name == 'push'\n");
+  assert.deepEqual(rules(run(text)), [5]);
+});
+
+test('P1 rule 5: the wrapped form of `always()` is accepted', () => {
+  const text = fixture('p1/valid.yml').replace('    if: always()\n', '    if: ${{ always() }}\n');
+  assert.deepEqual(run(text), []);
+});
+
 test('P1 rule 10: protected_files must cover the config file', () => {
   const cfg = config();
   cfg.protected_files = ['.github/workflows/**'];

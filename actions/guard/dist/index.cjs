@@ -83250,7 +83250,8 @@ var import_node_child_process = require("node:child_process");
 var import_node_fs2 = __toESM(require("node:fs"), 1);
 
 // src/core/github.js
-function createHttp({ token, baseUrl = "https://api.github.com", fetchImpl = globalThis.fetch }) {
+function createHttp({ token, env = process.env, baseUrl = env.GITHUB_API_URL || "https://api.github.com", fetchImpl = globalThis.fetch }) {
+  baseUrl = baseUrl.replace(/\/+$/, "");
   return {
     async get(path11, { signal } = {}) {
       const res = await fetchImpl(`${baseUrl}${path11}`, {
@@ -83559,13 +83560,20 @@ async function readUsage({ http: http3, repos, budget, now, deadlineSeconds, ent
   }
   async function pages(path11, listKey) {
     const all = [];
+    let lastTotal;
     for (let page = 1; ; page += 1) {
       const body2 = await get(`${path11}${path11.includes("?") ? "&" : "?"}per_page=${PER_PAGE}&page=${page}`);
       const items = body2?.[listKey];
       if (!Array.isArray(items)) throw new Stop(`unexpected response shape for ${path11}`);
+      lastTotal = body2.total_count;
       all.push(...items);
-      if (items.length < PER_PAGE) return all;
+      if (items.length < PER_PAGE) break;
     }
+    const total = lastTotal;
+    if (typeof total === "number" && total > all.length) {
+      throw new Stop(`incomplete list for ${path11}: total_count ${total}, read ${all.length}`);
+    }
+    return all;
   }
   function jobCost(job) {
     const minutes = jobMinutes(job);
@@ -83937,6 +83945,8 @@ function makeCache(now) {
   };
 }
 async function main() {
+  const token = getInput("token");
+  if (token) setSecret(token);
   const now = /* @__PURE__ */ new Date();
   let draft = false;
   const eventPath = process.env.GITHUB_EVENT_PATH;
@@ -83950,7 +83960,7 @@ async function main() {
     git: {
       diffNames: () => (0, import_node_child_process.execFileSync)("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean)
     },
-    http: createHttp({ token: getInput("token") }),
+    http: createHttp({ token }),
     cache: makeCache(now)
   });
   for (const n of res.notes) (n.level === "error" ? error : warning)(n.message);

@@ -35,6 +35,8 @@ function makeCache(now) {
 }
 
 async function main() {
+  const token = core.getInput('token');
+  if (token) core.setSecret(token);
   const now = new Date();
   let draft = false;
   const eventPath = process.env.GITHUB_EVENT_PATH;
@@ -51,7 +53,7 @@ async function main() {
           .split('\n')
           .filter(Boolean),
     },
-    http: createHttp({ token: core.getInput('token') }),
+    http: createHttp({ token }),
     cache: makeCache(now),
   });
   for (const n of res.notes) (n.level === 'error' ? core.error : core.warning)(n.message);

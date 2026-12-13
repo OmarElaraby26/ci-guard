@@ -93,13 +93,22 @@ export async function readUsage({ http, repos, budget, now, deadlineSeconds, ent
 
   async function pages(path, listKey) {
     const all = [];
+    let lastTotal;
     for (let page = 1; ; page += 1) {
       const body = await get(`${path}${path.includes('?') ? '&' : '?'}per_page=${PER_PAGE}&page=${page}`);
       const items = body?.[listKey];
       if (!Array.isArray(items)) throw new Stop(`unexpected response shape for ${path}`);
+      lastTotal = body.total_count;
       all.push(...items);
-      if (items.length < PER_PAGE) return all;
+      if (items.length < PER_PAGE) break;
     }
+    // The API returns at most 1,000 results for a filtered list. A shorter read
+    // than total_count means the figure would under-report, so it is unknown.
+    const total = lastTotal;
+    if (typeof total === 'number' && total > all.length) {
+      throw new Stop(`incomplete list for ${path}: total_count ${total}, read ${all.length}`);
+    }
+    return all;
   }
 
   function jobCost(job) {

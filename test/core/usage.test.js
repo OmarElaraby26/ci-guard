@@ -130,6 +130,24 @@ test('pagination follows every page of runs and of jobs', async () => {
   assert.equal(Object.keys(u.entries).length, 150);
 });
 
+test('a run list shorter than total_count (the 1,000 result cap) gives unknown usage', async () => {
+  const base = `/repos/${REPO}/actions/runs?created=%3E%3D2026-12-01`;
+  const runs = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, run_attempt: 1, status: 'completed' }));
+  const r = { [`${base}#1`]: { total_count: 1500, workflow_runs: runs }, [`${base}#2`]: { total_count: 1500, workflow_runs: [] } };
+  const u = await readUsage({ http: recordedHttp(r), repos: [REPO], budget, now: NOW, deadlineSeconds: 30 });
+  assert.equal(u.state, 'unknown');
+  assert.match(u.reason, /incomplete list.*total_count 1500, read 100/);
+  assert.equal(u.usd, null);
+});
+
+test('a job list shorter than total_count also gives unknown usage', async () => {
+  const r = routes();
+  r[`/repos/${REPO}/actions/runs/101/jobs?filter=all`] = { total_count: 9, jobs: api.jobs['101'].jobs };
+  const u = await read({ http: recordedHttp(r) });
+  assert.equal(u.state, 'unknown');
+  assert.match(u.reason, /incomplete list/);
+});
+
 test('the plugin shape: several repositories are summed', async () => {
   const other = 'example-org/lib';
   const r = routes();

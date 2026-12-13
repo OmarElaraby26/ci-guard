@@ -9,6 +9,6 @@ Before you copy it:
 
 - Replace the ci-guard SHA (`0123456789abcdef0123456789abcdef01234567`) with a released commit SHA. P1 rule 9 rejects a tag or a branch.
 - Replace the placeholder budget repository `example-org/app` and the job steps.
-- Keep `permissions: actions: read`. The guard needs it to read usage.
+- Keep `actions: read` on the `guard` job only. The guard needs it to read usage. Every other job keeps the workflow default of `contents: read`.
 
 This repository's own CI runs the guard action against this folder (`root: examples/consumer`).

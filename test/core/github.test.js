@@ -26,3 +26,17 @@ test('no token means no authorization header; a non-JSON body gives null', async
   assert.equal(headers.authorization, undefined);
   assert.deepEqual(res, { status: 502, json: null });
 });
+
+test('the API base comes from GITHUB_API_URL (GitHub Enterprise Server)', async () => {
+  let url;
+  const fetchImpl = async (u) => { url = u; return { status: 200, json: async () => ({}) }; };
+  await createHttp({ env: { GITHUB_API_URL: 'https://ghes.example.test/api/v3/' }, fetchImpl }).get('/repos/example-org/app');
+  assert.equal(url, 'https://ghes.example.test/api/v3/repos/example-org/app');
+});
+
+test('without GITHUB_API_URL the public API is used', async () => {
+  let url;
+  const fetchImpl = async (u) => { url = u; return { status: 200, json: async () => ({}) }; };
+  await createHttp({ env: {}, fetchImpl }).get('/x');
+  assert.equal(url, 'https://api.github.com/x');
+});

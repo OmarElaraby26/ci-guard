@@ -74,3 +74,22 @@ Source: [Claude Code hooks](https://code.claude.com/docs/en/hooks), read on 2026
 - No effect on `Stop`, `SubagentStop`, `TaskCompleted`, `TeammateIdle`, and on background command hooks (`async`, `asyncRewake`).
 
 Conclusion for the plugin build: set `"onFailure": "block"` on every PreToolUse hook in `plugin/hooks/hooks.json`. It gives fail-closed behaviour for a missing `node`, a crash and a timeout. It does not remove the need for the catch-all inside each entrypoint, because the entrypoint must still return `allow` for calls that do not match a guarded action. The `run.sh` exit 2 for a missing `node` stays as a second guard for Claude Code versions older than 2.1.295.
+
+## Residual: a pull request can save a crafted usage-cache entry
+
+The guard restores the newest cache entry with the prefix `ci-guard-usage-<YYYY-MM>-` and trusts its numbers. A workflow run of a pull request can save an entry with the key `ci-guard-usage-<YYYY-MM>-<run_id>-<run_attempt>` that holds low or zero costs. Later runs of that same pull request then restore it and under-report their usage, so the budget pre-check may not reach the block line.
+
+What limits it:
+
+- Cache scope. An entry saved by a pull request run is visible to that pull request only ([caching dependencies](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)). It does not reach the default branch, whose runs keep every job, or any other pull request.
+- Format checks. The reader keeps only entries whose key is `owner/repo:run_id:attempt` and whose value is a finite number of zero or more. Anything else is dropped before use (tests: "invalid cache values are dropped").
+- The author of such a pull request can already change the workflow and the config together (design section 7.6, "Limit"). The crafted entry gives no power beyond that. The agent merge gate and P2 in the plugin cover that case.
+- L0, the provider limit, is the hard stop whatever the estimate says. CI usage stays an estimate (design section 7.4, "Accuracy limits").
+
+Accepted as a residual. A later hardening could sign entries with a key that pull request runs cannot read. That needs a secret and is out of scope for the public version.
+
+## Other limits recorded during review
+
+- The run list returns at most 1,000 results for a filtered query. The reader compares `total_count` with the items read and reports usage `unknown` (every job runs) when they differ.
+- The API base comes from `GITHUB_API_URL`, so the actions work on GitHub Enterprise Server. The token is masked with `core.setSecret`.
+- Each bundle ships `dist/licenses.txt` with the licence text of every bundled package. `npm run build` regenerates it, and the dist check covers it.

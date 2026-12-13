@@ -3,7 +3,8 @@
  * `{status, json}`. Tests inject a recorded-fixture implementation, so no
  * test needs a network stub.
  */
-export function createHttp({ token, baseUrl = 'https://api.github.com', fetchImpl = globalThis.fetch }) {
+export function createHttp({ token, env = process.env, baseUrl = env.GITHUB_API_URL || 'https://api.github.com', fetchImpl = globalThis.fetch }) {
+  baseUrl = baseUrl.replace(/\/+$/, '');
   return {
     async get(path, { signal } = {}) {
       const res = await fetchImpl(`${baseUrl}${path}`, {
