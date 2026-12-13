@@ -1,6 +1,6 @@
 # Technical design: ci-guard, a framework-independent CI usage guard
 
-Status: approved by the Solution Architect and the code reviewer. Amended by #10 (typed approvals), pending Solution Architect review. This document ships no code.
+Status: approved by the Solution Architect and the code reviewer. Amended by #10 (typed approvals). The Solution Architect approved the amendment, and the repository owner accepted the keystroke-injection residual on 2026-12-13. This document ships no code.
 Ticket: #1, amended by #10. Decision records: [ADR-0001](../adr/0001-layered-ci-guard.md), [ADR-0002](../adr/0002-typed-command-approvals.md).
 
 ## 1. Outcome and next action
@@ -15,11 +15,13 @@ Nothing blocks a human who merges in the GitHub web UI.
 
 The review signal is a reviewer verdict that the plugin records itself. It needs no second GitHub account, no GitHub App and no new token.
 
-Next action: the Solution Architect reviews the #10 amendment (sections 7.2, 10.1, 10.2, 10.4, 10.5, 12, 13, 16, 18 and ADR-0002). The plugin build continues after that review. Build task T8 (process binding) comes first (section 18).
+The #10 amendment changed sections 7.2, 10.1, 10.2, 10.3, 10.4, 10.5, 12, 13, 16, 17 and 18, and added ADR-0002. The Solution Architect approved it, and the repository owner accepted the keystroke-injection residual on 2026-12-13.
+
+Next action: build task T8 (process binding, section 18). The rest of the plugin build follows it.
 
 The #10 amendment follows the payload verification of #3 ([verification](../verification/claude-code-payloads.md), added by PR #9). That verification showed that a menu answer cannot prove a human chose it. Human approvals are now a typed plugin command (section 10.5).
 
-The design went through four Solution Architect review rounds and one code review. The decisions those rounds produced are in section 17.
+The design went through four Solution Architect review rounds and one code review. The #10 amendment went through three more Solution Architect rounds and one code review. The decisions those rounds produced are in section 17.
 
 ## 2. Glossary
 
@@ -672,7 +674,7 @@ The model's part:
 - The model may use `AskUserQuestion` only to ask the person to type that command. No answer to `AskUserQuestion` is an approval, and no hook reads one.
 - `skill-gate` denies the `Skill` tool for `ci-guard:approve`. The verification found that a user message that only mentions the command lets the model load the skill body through the `Skill` tool, despite `disable-model-invocation`. No `UserPromptExpansion` fired, so no record was written, but the deny keeps the skill body away from the model ([verification](../verification/claude-code-payloads.md), "Case 2").
 
-Paths that produce no record, with their evidence:
+Paths and their results, with their evidence:
 
 | Path | Result | Evidence |
 |------|--------|----------|
@@ -870,7 +872,7 @@ T1, T2, T3, T5 and T9 are done in #3 ([verification](../verification/claude-code
 
 ## 19. Verification limits
 
-- No code ran for this design. Every fact comes from the cited docs, the earlier implementation and its reviews.
+- No plugin code ran for this design. The live facts come from the #3 verification. Every other fact comes from the cited docs, the earlier implementation and its reviews.
 - Facts marked as inferred: the `actions: read` mapping (T4), process binding (T8), and the cross-session case, which rests on documentation only.
 - The #3 verification ran each case once, on one Claude Code version and one model.
 - The 2,000 minute figure conflicts with the current $12 statement in GitHub's docs. The effective date of the change is not verified.

@@ -42,7 +42,7 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 
 ### Positive
 
-- The approval comes from an event that only a typed command fires. Every automated path that the verification tested produced no record: the model's `Skill` call, a scheduled firing and a background subagent report.
+- The approval comes from an event that only a typed command fires. The model's `Skill` call, a scheduled firing and a background subagent report produced no record.
 - The model never sees the expansion, so it cannot act on the skill text.
 - The record binds the session, the Claude Code process and the head SHA. A stale approval, or one recorded by a resumed, headless, scripted or SDK-driven session, unlocks nothing in the agent's session.
 - The person sees the exact repository, PR and head SHA in the block reason.
