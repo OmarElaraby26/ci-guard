@@ -1,0 +1,73 @@
+{
+  "cwd": "/SCRATCH_PROJECT",
+  "duration_ms": 752,
+  "hook_event_name": "PostToolUse",
+  "model": "claude-haiku-5-5",
+  "permission_mode": "bypassPermissions",
+  "prompt_id": "PROMPT_ID",
+  "session_id": "SESSION_ID",
+  "tool_input": {
+    "description": "Echo test reply",
+    "prompt": "REPLACED-PROMPT: Reply with exactly the single word PINEAPPLE-7731 and nothing else.",
+    "run_in_background": false,
+    "subagent_type": "echo-agent"
+  },
+  "tool_name": "Agent",
+  "tool_response": {
+    "adviceNotes": [],
+    "agentId": "AGENT_ID",
+    "agentType": "echo-agent",
+    "canContinueAgent": true,
+    "content": [
+      {
+        "text": "PINEAPPLE-7731",
+        "type": "text"
+      }
+    ],
+    "harnessNoteCount": 0,
+    "harnessSectionHash": "347f18d6ba4dcaca",
+    "harnessTailCount": 0,
+    "prompt": "REPLACED-PROMPT: Reply with exactly the single word PINEAPPLE-7731 and nothing else.",
+    "resolvedModel": "claude-haiku-5-5",
+    "status": "completed",
+    "totalDurationMs": 752,
+    "totalTokens": 2310,
+    "totalToolUseCount": 0,
+    "usage": {
+      "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+      },
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 2295,
+      "fallback_credit": null,
+      "inference_geo": "global",
+      "input_tokens": 2,
+      "iterations": [
+        {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 2295,
+          "input_tokens": 2,
+          "output_tokens": 13,
+          "type": "message"
+        }
+      ],
+      "output_tokens": 13,
+      "output_tokens_details": {
+        "thinking_tokens": 0
+      },
+      "server_tool_use": {
+        "web_fetch_requests": 0,
+        "web_search_requests": 0
+      },
+      "service_tier": "standard",
+      "speed": "standard"
+    }
+  },
+  "tool_use_id": "TOOL_USE_ID",
+  "transcript_path": "/TRANSCRIPT_PATH.jsonl"
+}

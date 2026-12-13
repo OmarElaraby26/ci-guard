@@ -1,0 +1,28 @@
+{
+  "cwd": "/SCRATCH_PROJECT",
+  "duration_ms": 20,
+  "hook_event_name": "PostToolUse",
+  "model": "claude-haiku-5-5",
+  "permission_mode": "bypassPermissions",
+  "prompt_id": "PROMPT_ID",
+  "session_id": "SESSION_ID",
+  "tool_input": {
+    "description": "Plugin reviewer ping",
+    "prompt": "Reply with the single word PLUGINOK",
+    "subagent_type": "ci-guard-test:reviewer"
+  },
+  "tool_name": "Agent",
+  "tool_response": {
+    "agentId": "AGENT_ID",
+    "canContinueAgent": true,
+    "canReadOutputFile": true,
+    "description": "Plugin reviewer ping",
+    "isAsync": true,
+    "outputFile": "/AGENT_OUTPUT_FILE",
+    "prompt": "Reply with the single word PLUGINOK",
+    "resolvedModel": "claude-haiku-5-5",
+    "status": "async_launched"
+  },
+  "tool_use_id": "TOOL_USE_ID",
+  "transcript_path": "/TRANSCRIPT_PATH.jsonl"
+}

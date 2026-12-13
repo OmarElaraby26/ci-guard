@@ -1,0 +1,57 @@
+{
+  "cwd": "/SCRATCH_PROJECT",
+  "duration_ms": 1,
+  "hook_event_name": "PostToolUse",
+  "model": "claude-haiku-5-5",
+  "permission_mode": "auto",
+  "prompt_id": "PROMPT_ID",
+  "scratchpad_dir": "/SCRATCHPAD",
+  "session_id": "SESSION_ID",
+  "tool_input": {
+    "answers": {
+      "Approve ci-guard merge for example/repo #1?": "Approve"
+    },
+    "questions": [
+      {
+        "header": "Approval",
+        "multiSelect": false,
+        "options": [
+          {
+            "description": "Record approval",
+            "label": "Approve"
+          },
+          {
+            "description": "Do nothing",
+            "label": "Not yet"
+          }
+        ],
+        "question": "Approve ci-guard merge for example/repo #1?"
+      }
+    ]
+  },
+  "tool_name": "AskUserQuestion",
+  "tool_response": {
+    "answers": {
+      "Approve ci-guard merge for example/repo #1?": "Approve"
+    },
+    "questions": [
+      {
+        "header": "Approval",
+        "multiSelect": false,
+        "options": [
+          {
+            "description": "Record approval",
+            "label": "Approve"
+          },
+          {
+            "description": "Do nothing",
+            "label": "Not yet"
+          }
+        ],
+        "question": "Approve ci-guard merge for example/repo #1?"
+      }
+    ]
+  },
+  "tool_use_id": "TOOL_USE_ID",
+  "transcript_path": "/TRANSCRIPT_PATH.jsonl"
+}
