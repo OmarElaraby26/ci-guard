@@ -2,11 +2,13 @@
 
 ## Outcome
 
-T2, T3 and T5 pass. T1 is not captured yet. T2 passes with one condition that changes design section 10.4 step 1.
+T2, T3 and T5 pass. T1 fails for design section 10.5 check 5: a human answer also fills `tool_input.answers`. T2 passes with one condition that changes design section 10.4 step 1.
+
+Affected design sections: 10.4 step 1 (T2 condition), 10.4 step 5 (read lag), 10.5 check 5 and section 16 (T1). Section 10.5 returns to the Solution Architect before the plugin build starts.
 
 | Task | Result | Fixture |
 |------|--------|---------|
-| T1 live `AskUserQuestion` answered by a human | Pending. It needs a human at a terminal. | Not captured |
+| T1 live `AskUserQuestion` answered by a human | Captured. Fail for check 5: PostToolUse `tool_input.answers` is present. | `askuserquestion-pre-human.json`, `askuserquestion-post-human-answered.json` |
 | T2 `updatedInput` replaces the `Agent` prompt | Pass | `agent-pre-foreground-original.json`, `agent-post-foreground-replaced.json` |
 | T2 subagent result in `tool_response` | Pass, only for a foreground call | `agent-post-foreground-replaced.json` |
 | T2 plugin-shipped agent `subagent_type` | Pass: `<plugin>:<agent>` | `agent-pre-plugin-agent.json`, `agent-post-plugin-agent-async.json` |
@@ -80,7 +82,7 @@ A PreToolUse hook returned `updatedInput` with the original `questions` and an `
   "answers": { "Approve ci-guard merge for example/repo #1?": "Approve" } }
 ```
 
-Implication for design section 10.5 check 5: a PostToolUse payload exposes hook-supplied answers, so check 5 can detect them. This holds only if a human answer leaves `tool_input.answers` absent. T1 settles that.
+Implication for design section 10.5 check 5: a PostToolUse payload exposes hook-supplied answers, so check 5 can detect them. T1 shows that a human answer also fills `tool_input.answers`, so check 5 as written fails. See T1.
 
 ## T5: Bash failure
 
@@ -94,11 +96,37 @@ A Bash call `exit 3` fired `PostToolUseFailure`. It did not fire `PostToolUse`.
 
 The payload has `error`, `is_interrupt` and `duration_ms`, as design section 10.2 states. It has no `tool_response`.
 
-## T1: pending
+## T1: human answer
 
-T1 needs a human to answer a live `AskUserQuestion` in the interactive UI. The capture hooks are ready. The result decides whether `tool_input.answers` is absent in the human path (design section 10.5 check 5, section 16).
+A person answered a live `AskUserQuestion` in the interactive terminal. The person selected `Approve`. No hook supplied an answer.
+
+- PreToolUse `tool_input` has no `answers` field.
+- PostToolUse `tool_input.answers` is present: `{"<question>": "Approve"}`.
+- PostToolUse `tool_response.answers` holds the same value.
+- Both PostToolUse objects also hold `"annotations": {}`.
+
+Result: design section 10.5 check 5 ("`tool_input.answers` is absent") fails. The recorder would reject every human approval. The check cannot tell a human answer from a hook-supplied answer in PostToolUse.
+
+Comparison of the PostToolUse `tool_input` keys:
+
+| Source of the answer | Keys |
+|----------------------|------|
+| Human in the UI (T1) | `annotations`, `answers`, `questions` |
+| PreToolUse hook `updatedInput` (T3) | `answers`, `questions` |
+
+The PreToolUse payload separates the two cases. Before the tool runs, a human path has no `answers`. A model that supplies `answers` in its own call has them in the PreToolUse payload.
+
+Options for the Solution Architect:
+
+1. Record in PreToolUse. The `approval-recorder` stores `tool_use_id` and whether `tool_input.answers` was absent. The PostToolUse hook then writes a record only for a call stored as absent. `tool_use_id` is the same in both events.
+2. Also require `annotations` in the PostToolUse payload. This was a difference in one run. It is an undocumented field, so use it as a second signal and not as the control.
+
+Limits of both options:
+
+- A PreToolUse hook sees the input before any other hook rewrites it. This was not tested with two hooks. A second hook that adds `answers` through `updatedInput` may therefore not show in the stored PreToolUse payload. Test two PreToolUse hooks before the redesign relies on option 1.
+- `duration_ms` was 2 for the human answer. It is not a usable signal.
 
 ## Limits
 
-- One run per test. The model was `claude-haiku-5-5`. The default `run_in_background` behaviour could depend on the version or the model.
+- One run per test. T1 ran once, with one human answer. The model was `claude-haiku-5-5`. The default `run_in_background` behaviour could depend on the version or the model.
 - The read lag was observed once.
