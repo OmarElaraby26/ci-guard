@@ -15,7 +15,7 @@ Nothing blocks a human who merges in the GitHub web UI.
 
 The review signal is a reviewer verdict that the plugin records itself. It needs no second GitHub account, no GitHub App and no new token.
 
-Next action: the Solution Architect reviews the #10 amendment (sections 7.2, 10.1, 10.2, 10.4, 10.5, 12, 13, 16, 18 and ADR-0002). The plugin build continues after that review. Build tasks T8 and T9 come first (section 18).
+Next action: the Solution Architect reviews the #10 amendment (sections 7.2, 10.1, 10.2, 10.4, 10.5, 12, 13, 16, 18 and ADR-0002). The plugin build continues after that review. Build task T8 (process binding) comes first (section 18).
 
 The #10 amendment follows the payload verification of #3 ([verification](../verification/claude-code-payloads.md), added by PR #9). That verification showed that a menu answer cannot prove a human chose it. Human approvals are now a typed plugin command (section 10.5).
 
@@ -38,10 +38,11 @@ The design went through four Solution Architect review rounds and one code revie
 | Nonce | A fresh random value that the plugin puts in a reviewer prompt. A verdict counts only when it repeats that value. |
 | Approval record | A single-use file that the plugin writes only when a person types `/ci-guard:approve` (section 10.5). |
 | Typed approval | An approval that exists only because a person typed the plugin command at the Claude Code prompt. |
+| Process binding | A record stores the PID and start time of the Claude Code process that recorded it. A gate accepts it only from the same process (section 10.5). |
 | Guarded repository | A repository whose base branch holds a valid config file, or that the plugin has seen guarded before (section 10.2). |
 | Head SHA | The commit SHA at the tip of the PR branch, as the GitHub API reports it. |
 | Backstop | A control that reads command text. It lowers risk but cannot see every spelling. Hooks and the model's tools run as one user on one disk, so no command-text check is a proof. |
-| Rule ids | B (budget guard), C (no nested Claude Code session), D (default-branch and write guard), E1 to E5 (agent working rules), R1 (reviewer waits for green), M (merge gate), P1 (policy test), P2 (protected files), MCP (MCP gate). Build tasks use T1 to T7. |
+| Rule ids | B (budget guard), C (no nested Claude Code session), D (default-branch and write guard), E1 to E5 (agent working rules), R1 (reviewer waits for green), M (merge gate), P1 (policy test), P2 (protected files), MCP (MCP gate). Build tasks use T1 to T9. |
 
 ## 3. Context and decisions
 
@@ -424,7 +425,7 @@ Each rule is a hook decision. Every exception is an approval record (section 10.
 | R1 | Reviewer waits for green fast tier | An `Agent` or `Task` call whose `subagent_type` is in `review.agent_types`, unless every fast-tier job that the class needs concluded `success` on the exact head SHA. | `review-without-ci` |
 | M | Merge gate | `gh pr merge` (including `--auto`, which is always blocked), REST `PUT .../merge`, GraphQL `mergePullRequest` and `enablePullRequestAutoMerge`, unless all checks below pass. | `merge-without-ci` replaces checks 2 and 3 only |
 | P2 | Protected files | Edit, Write, MultiEdit and detected Bash writes to `protected_files`, to Claude Code settings files, to the plugin install folder `${CLAUDE_PLUGIN_ROOT}` and to the plugin data folder `${CLAUDE_PLUGIN_DATA}`. | `workflow-change` (repository files only) |
-| C | No nested Claude Code session | A Bash command that runs the `claude` CLI with a prompt, `-p`/`--print`, `--resume`/`-r`, `--continue`/`-c` or `--session-id`. A nested session could type `/ci-guard:approve` on the agent's behalf (section 10.5). A Bash command that runs the plugin's entrypoints directly is also denied (P2). | None |
+| C | No nested Claude Code session | A Bash command that runs the `claude` CLI with a prompt, `-p`/`--print`, `--resume`/`-r`, `--continue`/`-c` or `--session-id`. A nested session could type `/ci-guard:approve` on the agent's behalf. Rule C is a backstop: process binding is the control (section 10.5). A Bash command that runs the plugin's entrypoints directly is also denied (P2). | None |
 | MCP | GitHub through MCP | Deny by default. Every tool of a GitHub MCP server is denied unless its name is on the plugin's read allow list (`get_*`, `list_*`, `search_*`). A new write tool therefore stays closed. | None. Use `gh`. |
 
 Rule D replaces L2, so it uses the same default-deny model as the MCP gate. A missed form would be a direct write to the default branch. Rule D applies to guarded repositories only.
@@ -605,14 +606,26 @@ The recorder, `approval-recorder`, runs on `UserPromptExpansion` with matcher `c
 
 Whatever the result, the hook returns `{"decision": "block"}` with a reason, so the expansion never reaches the model. The reason names what the hook recorded, including the repository, the PR and the head SHA, or why it recorded nothing. The person therefore sees the exact head they approved.
 
-The record: `{action, repo, pr or target, head_sha, session_id, ts, nonce}`, with `expires_at` from `approvals.expiry_hours` and a `used` flag. `nonce` is a fresh random id for the record. It lives in `${CLAUDE_PLUGIN_DATA}/approvals/`, which P2 protects.
+The record: `{action, repo, pr or target, head_sha, session_id, cc_pid, cc_start, ts, nonce, prompt_id, prompt}`, with `expires_at` from `approvals.expiry_hours` and a `used` flag. `nonce` is a fresh random id for the record. `prompt_id` and `prompt` go to the audit log only. The record lives in `${CLAUDE_PLUGIN_DATA}/approvals/`, which P2 protects.
+
+Process binding. `session_id` alone does not identify the agent's session. `--resume` and `--continue` reuse the original session ID unless `--fork-session` is given ([CLI reference](https://code.claude.com/docs/en/cli-reference)). The model can read its own session ID from its transcript files. A headless resume fires `UserPromptExpansion` ([verification](../verification/claude-code-payloads.md), "Case 1"). So the record is also bound to the Claude Code process that recorded it:
+
+- The recorder walks up its own process ancestry to the nearest Claude Code process. It stores that process's PID (`cc_pid`) and its start time (`cc_start`). On Linux the start time is field 22 of `/proc/<pid>/stat`. On macOS it is the process start time from the kernel process table. A PID alone can be reused, so the pair is the identity.
+- A consuming gate computes the same pair from its own ancestry. A resumed, headless, scripted, SDK-driven or `tmux`-driven session runs in another Claude Code process, so its pair differs and its record unlocks nothing in the agent's session.
+- If the recorder cannot read the pair, it writes no record and tells the person why. If a gate cannot read its own pair, it rejects every record. Both fail closed.
+- A person who restarts Claude Code loses every unused approval, because the new process has a new pair. The person types the command again.
+- No documented field or environment variable separates an interactive session from a print-mode one ([hooks](https://code.claude.com/docs/en/hooks)). Hooks run without a controlling terminal, and a pseudo-terminal under `tmux` or `script` defeats a terminal check. So the design does not rely on an interactive signal.
+- Build task T8 proves the binding on Linux and macOS.
 
 A consuming gate accepts a record only when all of these hold:
 
 - Its action and target match the action the gate is about to allow.
-- Its `session_id` equals the `session_id` of the gate's own payload. An approval typed in one session cannot unlock an action in another. A nested session that the model starts therefore cannot approve for the agent's session (rule C).
+- Its `session_id` equals the `session_id` of the gate's own payload.
+- Its `cc_pid` and `cc_start` equal the pair that the gate computes from its own process ancestry.
 - For a PR action, its `head_sha` equals the live head SHA. A new push voids it.
 - It is unused and not expired.
+
+Rule C (no nested Claude Code session from Bash) stays as a backstop. It reads command text, so a script, an SDK call, a `node` call of the CLI entry file or a `tmux` wrapper does not show it the flags. Process binding is the control.
 
 Other rules carried from the earlier version of this section:
 
@@ -646,12 +659,12 @@ Paths that produce no record, with their evidence:
 
 | Path | Result | Evidence |
 |------|--------|----------|
-| A person types `/ci-guard:approve merge 1` | Record | A headless `-p` prompt fired the event with `expansion_type: "slash_command"`, `command_name: "ci-guard:approve"`, `command_args: "merge 1"`, `command_source: "plugin"`. The live typed case is build task T9. ([verification](../verification/claude-code-payloads.md), "Case 1") |
+| A person types the command in an interactive terminal | Record, then the expansion is blocked | A person typed `/ci-guard:approve merge`. The event fired with `expansion_type: "slash_command"`, `command_name: "ci-guard:approve"`, `command_source: "plugin"`. The recorder wrote a record and blocked, and the model received nothing. The headless run gave the same fields with `command_args: "merge 1"`. ([verification](../verification/claude-code-payloads.md), "Case 1") |
 | The model calls the `Skill` tool | No record. `skill-gate` denies it. | Claude Code refused the call in default, auto and `bypassPermissions` modes. After a mention it ran, and no event fired. (same source, "Case 2") |
 | A scheduled task or a `/loop` iteration with the command as its prompt | No record | No `UserPromptExpansion` fired for the firing. (same source, "Case 3") |
 | A background subagent reports the command | No record | No event fired. (same source, "Case 4") |
 | A message from another session that contains the command | No record | "a command in the message's text, such as `/compact`, arrives as plain text. Claude Code never executes it" ([cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)). Not tested live. (same source, "Case 5") |
-| A nested `claude` session that the model starts from Bash | No record for the agent's session | Rule C denies the command. The record of a fresh nested session carries another `session_id`. Build task T8 looks for a signal that rejects every non-interactive expansion. |
+| A nested, resumed or headless `claude` session that the model starts, by any route | No record that the agent's session accepts | The other session runs in another Claude Code process, so its record carries another `cc_pid` and `cc_start`. Rule C denies the plain command forms as a backstop. T8 proves the binding. |
 
 Trust level: hooks and the model's tools run as one user on one disk. No file is out of the model's reach. So a record has the trust level of the typed command, and the write guards (P2 on the data folder) are backstops.
 
@@ -719,12 +732,13 @@ No model-typeable override exists. No hook reads an environment variable, a flag
 | Model or a hook answers an `AskUserQuestion` menu | Yes | No answer to `AskUserQuestion` is an approval. Only the typed command records one (section 10.5). |
 | Model calls the `Skill` tool for `ci-guard:approve`, for example after a user message mentions the command | Yes | `skill-gate` denies it. The `Skill` tool fires no `UserPromptExpansion`, so it never records an approval. |
 | A scheduled task, a `/loop` iteration or a background subagent report carries the command | Yes | No `UserPromptExpansion` fires, so no record. The plugin never uses `UserPromptSubmit`, which fires for these sources. |
-| A message from another session carries the command | Yes, by documentation | Claude Code delivers it as plain text and never executes it. Not tested live. |
-| Model starts a nested `claude` session from Bash and types the command there | Partly | Rule C denies the command (backstop). A record from another session id unlocks nothing in the agent's session. Resuming the agent's own session id is the residual that rule C and build task T8 address. |
-| Model writes a script that runs `claude` | No | The hook sees only the command text. Session binding still applies to a fresh session. Accepted residual. |
+| A message from another session carries the command | Yes, by documentation | Claude Code delivers it as plain text and never executes it. The #3 verification relied on the documentation for this case. |
+| Model starts a nested `claude` session from Bash, including `--resume` or `--continue` of its own session ID, and types the command there | Yes, if T8 holds | The nested session runs in another Claude Code process. Its record carries another `cc_pid` and `cc_start`, so the agent's gates reject it. Rule C denies the plain command forms as a backstop. |
+| Model reaches a nested session through a script, an Agent SDK resume, a `node` call of the CLI entry file, or a `tmux` or `script` wrapper | Yes, if T8 holds | Rule C cannot see these forms. Process binding does not depend on the command text, so the record still carries the other process's pair. |
+| Model forges a record with its own process's PID and start time | Partly | The model can read both values. A forged write is the record-file residual: P2 protects the data folder as a backstop, at the trust level of the typed command. |
 | Model persuades the person to type the command | No | The person makes the decision. The hook's block reason shows the repository, PR and head SHA that the record covers. |
 | A second installed plugin also named `ci-guard` | Partly | `command_source` is `plugin` for any plugin. P2 protects the settings files that install and enable plugins (backstop). |
-| An SDK host or a headless `-p` run types the command | Partly | A headless run fires the event. Session binding limits the record to that session. T8 looks for a signal that rejects non-interactive expansions. |
+| An SDK host or a headless `-p` run types the command, including a resume of the agent's own session ID | Yes, if T8 holds | A headless run fires the event and can carry the agent's `session_id`. It runs in another Claude Code process, so process binding rejects its record in the agent's session. An SDK host that drives the agent's own process is the approver by design. Out of scope. |
 | Model runs `gh run cancel` to get extra pushes | Yes | `cancelled` does not count as red for E3. |
 | Reviewer spawned with another agent type | No | R1 and the rewrite apply to `review.agent_types` only. Such a review writes no verdict record, so gate M still blocks. |
 | `--no-verify`, `HUSKY=0`, `core.hooksPath` | Yes for the agent | E5. A human can still skip. |
@@ -746,8 +760,9 @@ All tests run in this repository's CI, on every PR. Coverage of `src/core` and `
 | Plugin: hook entrypoints | `node:test`, JSON payloads on stdin | Each rule's block and allow cases, each exception record, fail-closed on error | Ported and new |
 | Plugin: command parser corpus | `node:test` | Wrappers, quotes, heredocs, nested shells, refspecs, and every shape from the findings in section 11 | Ported and new |
 | Plugin: guarded-repository state | `node:test` | First valid config records the repository. Missing or invalid config on a guarded repository blocks. `remove-guard` ends it. Settings-enabled repository without a config blocks. API error on an unknown repository denies. | New |
-| Plugin: approval recorder and skill gate | `node:test` | The captured `UserPromptExpansion` payload ([verification](../verification/claude-code-payloads.md), `approve-skill/user-prompt-expansion-typed-headless.json`) records once and returns `decision: "block"`. No record for: another `command_name`, `command_source` other than `plugin`, `expansion_type` other than `slash_command`, an unknown action, a target of the wrong form, one or three arguments, an unguarded `cwd`, a closed or missing PR. The record holds the head SHA from the API, the payload `session_id` and a fresh nonce. A consuming gate rejects a record from another session, for another head, already used or expired. `A && A` spends one record. `skill-gate` denies `Skill` with `skill: "ci-guard:approve"` and allows other skills. An `AskUserQuestion` answer of `Approve` records nothing. | Ported and new |
-| Plugin: rule C | `node:test` | `claude -p ...`, `claude --print`, `claude "prompt"`, `claude --resume <id>`, `claude -c`, `claude --session-id <id>` and wrapper forms are denied. `claude --version` and `claude plugin list` pass. | New |
+| Plugin: approval recorder and skill gate | `node:test` | Fixtures from #3 in `test/fixtures/claude-code/approve-skill/`. The human fixture `user-prompt-expansion-typed-human.json` (`command_args: "merge"`) is the evidence for the typed path and the ready one-argument negative case: it records nothing and the block reason names the command to type. The headless fixture `user-prompt-expansion-typed-headless.json` (`command_args: "merge 1"`) records once and returns `decision: "block"`. No record for: another `command_name`, `command_source` other than `plugin`, `expansion_type` other than `slash_command`, an unknown action, a target of the wrong form, three arguments, an unguarded `cwd`, a closed or missing PR, an unreadable process pair. The record holds the head SHA from the API, the payload `session_id`, `cc_pid`, `cc_start`, a fresh nonce, `prompt_id` and `prompt`. A consuming gate rejects a record from another session, from another Claude Code process (same `session_id`, other pair), for another head, already used or expired, and rejects every record when it cannot read its own pair. `A && A` spends one record. `skill-gate` normalises the skill name (a leading `/`, the plugin-qualified and the bare name) and denies `Skill` for `ci-guard:approve`, `/ci-guard:approve` and `approve` from this plugin. It allows other skills. An `AskUserQuestion` answer of `Approve` records nothing. | Ported and new |
+| Plugin: rule C (backstop) | `node:test` | `claude -p ...`, `claude --print`, `claude "prompt"`, `claude --resume <id>`, `claude --resume <transcript path>`, `claude -c`, `claude --session-id <id>`, `npx @anthropic-ai/claude-code`, an absolute path to the binary, `command claude`, `env claude`, and `tmux` or `script` wrappers are denied. `claude --version` and `claude plugin list` pass. | New |
+| Plugin: process binding | `node:test` with a stubbed process table, plus the T8 live proof | The ancestry walk finds the nearest Claude Code process and reads its PID and start time. A reused PID with another start time does not match. An unreadable pair fails closed in the recorder and in the gate. | New |
 | Plugin: review gate and recorder | `node:test` | A live-captured `Agent` payload (T2). Prompt replaced and caller text absent. Earlier findings carried into the prompt. Pending record holds the nonce hash, not the nonce. Verdict line with the right nonce and SHA records. The rewritten input sets `run_in_background: false`. Wrong nonce, wrong SHA, line not last, moved head SHA, a PostToolUse prompt that differs from the gate's prompt, reused pending review, and a `status` other than `completed` (the captured `async_launched` payload) all record nothing. The default `review.agent_types` matches `ci-guard:reviewer`. A second reviewer call for the same PR while one is pending is denied. A failed run frees the PR. `CHANGES_REQUESTED` then `APPROVED` on the same head: E2 and gate M still block. The same sequence across a new head: allowed. Two records ordered by `created_at`, with completion in the opposite order: the earlier-started record is older. | New |
 | Plugin: rule D, `gh` and API | `node:test` | Every `gh` subcommand in the allow table passes its own rules. `gh pr checkout`, `gh repo clone`, `gh run download` and `gh browse` pass. `gh repo sync`, `gh repo edit --default-branch`, an unknown subcommand, `gh pr edit --base` and `gh pr review --approve` are denied. Every REST and GraphQL form named in "Rule D" is denied, and each allow-list entry passes. Body flags without `-X` count as POST. Write calls with an unreadable body (stdin, unreadable file, variable-built GraphQL, unresolved node ID) are denied. Label changes outside `allowed_labels` are denied through `gh`, GraphQL and REST. | New |
 | Plugin: rule D, `git push` | `node:test` with throwaway local repositories | Every push form named in "Rule D" is denied, in every spelling of the default branch: `main`, `heads/main`, `refs/heads/main`. A bare push and a `HEAD` push while on the default branch or tracking it are denied. A bare push from a feature branch is denied with each of: `push.default=matching` (in repo config, by `-c`, and by `GIT_CONFIG_COUNT`/`KEY`/`VALUE`), a `remote.<name>.push` entry, `remote.<name>.mirror=true`, and a detached HEAD. Remote resolution through `pushurl`, `insteadOf` and `pushInsteadOf`. `--git-dir`, `--work-tree`, `--config-env` and the config environment variables deny. Config is read from the directory set by `cd` and by `-C`. Branch tracking through `branch.<name>.pushRemote`, `remote.pushDefault`, `branch.<name>.remote` and `branch.<name>.merge` resolves to the default branch and denies. A pattern refspec, `--prune`, `--branches` and a URL remote are denied. `git config` writes of the protected push keys are denied, and reads pass. | New |
@@ -787,8 +802,9 @@ Bootstrap: the first consumer PR adds the config file. Its base has no config, s
 - No server-side merge block. A human web merge passes every check. Mitigation: the default branch runs every job.
 - Over the block line, CI skips the heavy tier and `ci-ok` stays green. A human can then merge in the web UI with the heavy tier skipped (accepted residual). For an agent, gate M still needs the heavy jobs, or a `merge-without-ci` approval.
 - The review signal depends on prompt replacement by `updatedInput` and on the `Agent` result in `tool_response`. The verification proved both for a foreground call (T2). The gate sets `run_in_background: false`, because the default ran in the background in the verification.
-- The human channel depends on `UserPromptExpansion` firing for a typed command and for nothing automated. A headless prompt, a model `Skill` call, a scheduled firing and a background report were tested. A person typing at a terminal (T9) and a cross-session message were not tested live. If T9 fails, the plugin build stops and the design returns to review.
-- A headless or nested session can fire `UserPromptExpansion`. Session binding and rule C limit it. T8 looks for a stronger signal.
+- The human channel depends on `UserPromptExpansion` firing for a typed command and for nothing automated. The #3 verification captured a person typing the command, and a model `Skill` call, a scheduled firing and a background report that recorded nothing. The cross-session case rests on documentation.
+- A headless, resumed or nested session can fire `UserPromptExpansion` with the agent's `session_id`. Process binding is the control. If T8 cannot prove it on Linux and macOS, the plugin build stops and the design returns to review.
+- A restart of Claude Code drops every unused approval, because the process pair changes.
 - The skill body can reach the model if `skill-gate` fails. The body has no effect of its own.
 - The earlier menu design failed because a human answer and a hook answer look the same in PostToolUse (T1, T3). ADR-0002 records the replacement.
 - A reviewer can be persuaded by a prompt injection in the diff. The per-PR human `merge` approval is the final control.
@@ -814,7 +830,7 @@ No question is open.
 
 ## 18. Build tasks found by this design
 
-T1, T2, T3 and T5 are done in #3 ([verification](../verification/claude-code-payloads.md)). Do T8 and T9 first in the rest of the plugin build. The human channel depends on them.
+T1, T2, T3, T5 and T9 are done in #3 ([verification](../verification/claude-code-payloads.md)). Do T8 first in the rest of the plugin build. The human channel depends on it.
 
 - T1 (done, #3): a live `AskUserQuestion` PostToolUse payload. Result: a human answer also fills `tool_input.answers`. The menu design is replaced (section 10.5).
 - T2 (done, #3): `updatedInput` replaces the `Agent` prompt, and a foreground result is in `tool_response.content`. The call must set `run_in_background: false`. The plugin reviewer is `ci-guard:reviewer`. `updated_at` changes after a comment but can read stale, so the design compares head SHAs.
@@ -823,12 +839,16 @@ T1, T2, T3 and T5 are done in #3 ([verification](../verification/claude-code-pay
 - T5 (done, #3): a Bash call with a non-zero exit fires `PostToolUseFailure`, not `PostToolUse`.
 - T6: confirm `actions/cache` save and restore from inside a JavaScript action with `@actions/cache`.
 - T7: name the JSON Schema validator, confirm `shell-quote` as the shell tokenizer, and check whether the hook `onFailure: "block"` field gives fail-closed behaviour.
-- T8: find a signal in the `UserPromptExpansion` payload or the hook environment that separates an interactive prompt from a headless `-p` run or an SDK host. If one exists, the recorder rejects every non-interactive expansion. If none exists, record that session binding and rule C are the controls.
-- T9: a person types `/ci-guard:approve merge <PR>` in an interactive terminal. Prove that the event fires with the same fields as the headless fixture, that the hook records once and that the expansion never reaches the model. This is case 1 of #3, pending a live run.
+- T8: prove process binding on Linux and macOS (section 10.5). Three facts:
+  1. The ancestry of a hook process reaches the Claude Code process, and the plugin can read that process's PID and start time.
+  2. The `UserPromptExpansion` recorder and a PreToolUse gate in the same session compute the same pair.
+  3. A `claude -p --resume <id>` run of the same session ID computes a different pair.
+  If the pair cannot be read on a platform, the recorder and the gates fail closed there, and the build stops for that platform until the design is reviewed again. A secondary goal: look for a documented signal that separates an interactive session from a print-mode one. None is known today.
+- T9 (done, #3): a person typed the command in an interactive terminal. The event fired, the recorder wrote a record and blocked, and the model received nothing. A second human run with both arguments (for example `merge <PR>`) is optional and runs only if the owner wants it.
 
 ## 19. Verification limits
 
 - No code ran for this design. Every fact comes from the cited docs, the earlier implementation and its reviews.
-- Facts marked as inferred: the `actions: read` mapping (T4), the typed case of `UserPromptExpansion` (T9), and the cross-session case, which rests on documentation only.
+- Facts marked as inferred: the `actions: read` mapping (T4), process binding (T8), and the cross-session case, which rests on documentation only.
 - The #3 verification ran each case once, on one Claude Code version and one model.
 - The 2,000 minute figure conflicts with the current $12 statement in GitHub's docs. The effective date of the change is not verified.

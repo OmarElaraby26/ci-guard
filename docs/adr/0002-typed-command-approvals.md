@@ -29,13 +29,13 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 
 1. A person approves an exception by typing `/ci-guard:approve <action> <target>`. The plugin ships the skill `approve` with `disable-model-invocation: true` ([skills](https://code.claude.com/docs/en/skills)). Its body has no effect of its own.
 2. A `UserPromptExpansion` hook with matcher `ci-guard:approve` records the approval. It acts only when `expansion_type` is `slash_command`, `command_name` is `ci-guard:approve` and `command_source` is `plugin`.
-3. The hook validates both arguments, resolves the repository from the payload `cwd` with git and the head SHA from the API, and writes a single-use record `{action, repo, pr or target, head_sha, session_id, ts, nonce}` to the protected data folder.
+3. The hook validates both arguments, resolves the repository from the payload `cwd` with git and the head SHA from the API, and writes a single-use record `{action, repo, pr or target, head_sha, session_id, cc_pid, cc_start, ts, nonce, prompt_id, prompt}` to the protected data folder. `cc_pid` and `cc_start` are the PID and start time of the nearest Claude Code process in the hook's ancestry.
 4. The hook always returns `decision: "block"`, so the expansion never reaches the model. The block reason shows what was recorded, including the head SHA.
-5. A consuming gate accepts a record only from the same `session_id`, for the live head SHA, unused and unexpired.
+5. A consuming gate accepts a record only from the same `session_id` and the same Claude Code process (the same `cc_pid` and `cc_start`, computed from the gate's own ancestry), for the live head SHA, unused and unexpired. `session_id` alone is not enough: `--resume` and `--continue` reuse the original session ID unless `--fork-session` is given ([CLI reference](https://code.claude.com/docs/en/cli-reference)), and a headless run fires the event. If either side cannot read the process pair, it fails closed.
 6. A PreToolUse deny on the `Skill` tool for `ci-guard:approve` keeps the skill body from the model. The verification found that a user message that only mentions the command lets the model load the skill despite the flag.
 7. No hook uses `UserPromptSubmit`.
 8. `AskUserQuestion` may only ask the person to type the command. No answer to it is an approval.
-9. A new Bash rule C denies running the `claude` CLI with a prompt, `--print`, `--resume`, `--continue` or `--session-id`, so the model cannot type the command in a nested session.
+9. A new Bash rule C denies running the `claude` CLI with a prompt, `--print`, `--resume`, `--continue` or `--session-id`. It reads command text, so it is a backstop only. Process binding (decision 5) is the control against a nested session.
 10. In the same amendment, the reviewer gate sets `run_in_background: false`, the default reviewer type is `ci-guard:reviewer`, and the review recorder compares head SHAs, not `updated_at`.
 
 ## Consequences
@@ -44,14 +44,16 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 
 - The approval comes from an event that only a typed command fires. Every automated path that the verification tested produced no record: the model's `Skill` call, a scheduled firing and a background subagent report.
 - The model never sees the expansion, so it cannot act on the skill text.
-- The record binds the session and the head SHA, so a stale approval or an approval from another session unlocks nothing.
+- The record binds the session, the Claude Code process and the head SHA. A stale approval, or one recorded by a resumed, headless, scripted or SDK-driven session, unlocks nothing in the agent's session.
 - The person sees the exact repository, PR and head SHA in the block reason.
 
 ### Negative
 
 - A person must type a command instead of selecting a menu option.
-- A headless `-p` run fired the event in the verification. A nested or headless session that the model starts could record an approval. Session binding and rule C limit it. Rule C reads command text, so it is a backstop. Build task T8 looks for a signal that rejects every non-interactive expansion.
-- A person typing at a live terminal (T9) and a message from another session are not tested live. The second rests on the statement that such a command "arrives as plain text. Claude Code never executes it" ([cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)).
+- A headless `-p` run fired the event in the verification, and a resume reuses the agent's session ID. The design depends on process binding to reject such records. Build task T8 must prove the binding on Linux and macOS. If it fails, the build stops and the design returns to review.
+- No documented signal separates an interactive session from a print-mode one. Hooks run without a controlling terminal, and `tmux` or `script` defeat a terminal check. So the design does not rely on one.
+- A restart of Claude Code drops every unused approval, because the process pair changes.
+- A message from another session was not tested live. It rests on the statement that such a command "arrives as plain text. Claude Code never executes it" ([cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)).
 - `command_source` is `plugin` for every plugin. A second installed plugin with the same name would match. P2 protects the settings that install plugins, as a backstop.
 - The record file is on the same disk as the model. Its trust level is that of the typed command, with P2 as a backstop.
 
@@ -67,18 +69,20 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 | TA2. Keep the menu and treat a hook-supplied answer as a configuration problem | Simple | Accepts that any installed hook can approve. The check would prove nothing |
 | TA3. Record from the PreToolUse state of `AskUserQuestion` | Uses documented fields | Parallel hooks do not see each other's `updatedInput`. Disproved in four configurations |
 | TA4. A typed command recorded on `UserPromptSubmit` | Typed by a person | Fires for scheduled tasks, `/loop`, background reports and cross-session messages |
-| TA5. A typed command recorded on `UserPromptExpansion`, with a `Skill` deny and session binding (chosen) | Fires only for a typed command. Tested against four automated paths | Headless runs also fire it. Typed case pending a live run (T9) |
+| TA5. A typed command recorded on `UserPromptExpansion`, with a `Skill` deny, session binding and process binding (chosen) | Fires for a typed command, proved with a person at a terminal in #3. Tested against four automated paths | Headless and resumed runs also fire it, so the design depends on process binding (T8). Approvals do not survive a restart |
+| TA6. Session binding without process binding | Simple | A resume reuses the session ID, so a headless resume approves for the agent. Rejected by the Solution Architect review |
+| TA7. An interactive-session signal (terminal, pseudo-terminal or payload field) | Would reject headless runs directly | No documented field. Hooks have no controlling terminal. `tmux` or `script` gives a pseudo-terminal |
 
 ## Implementation
 
-- Build task T9 first: a person types the command in an interactive terminal. If the event does not fire as in the headless fixture, the plugin build stops and the design returns to review.
-- Build task T8 next: look for an interactive-session signal.
-- Then the recorder, `skill-gate`, rule C and the consuming-gate checks, with the tests in design section 13.
+- Build task T9 is done in #3: a person typed the command, the recorder wrote a record and blocked, and the model received nothing. A two-argument human run is optional.
+- Build task T8 first: prove on Linux and macOS that the hook ancestry reaches the Claude Code process, that the recorder and a PreToolUse gate in one session compute the same PID and start time, and that a `claude -p --resume <id>` run computes a different pair. If it fails, the build stops and the design returns to review.
+- Then the recorder, process binding, `skill-gate`, rule C and the consuming-gate checks, with the tests in design section 13.
 
 ## References
 
 - Verification: [docs/verification/claude-code-payloads.md](../verification/claude-code-payloads.md)
-- Claude Code: [hooks](https://code.claude.com/docs/en/hooks), [skills](https://code.claude.com/docs/en/skills), [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)
+- Claude Code: [hooks](https://code.claude.com/docs/en/hooks), [skills](https://code.claude.com/docs/en/skills), [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging), [CLI reference](https://code.claude.com/docs/en/cli-reference)
 - ADR-0001 decision 7
 
 ## Decision Log
@@ -86,3 +90,4 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 | Date | Change | By |
 |------|--------|----|
 | 2026-12-13 | Proposed after the #3 verification. Approved in principle by the owner | Tech Lead (Hisham) |
+| 2026-12-13 | Revised after Solution Architect review: process binding added (decision 5), rule C reduced to a backstop, T9 marked done, TA6 and TA7 added | Tech Lead (Hisham) |

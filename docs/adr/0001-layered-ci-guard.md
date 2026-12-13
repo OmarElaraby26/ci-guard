@@ -18,7 +18,7 @@ Option ids in this record use two-letter prefixes (PK, US, ME, RS, HA, PL). They
 - The target case is a private repository on GitHub Free. Branch protection there needs GitHub Pro, so GitHub cannot block a merge.
 - No fine-grained token is assumed. The billing usage API needs the "Plan" user permission of a fine-grained token ([permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)). So usage must come from the Actions API.
 - The GitHub Free plan includes $12 of Actions compute a month, which equals 2,000 Linux 2-core minutes at $0.006 a minute. GitHub rounds each job up to a whole minute ([runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing)).
-- The agent pushes with the owner's account. GitHub cannot tell an agent action from an owner action. Human approval must therefore come from Claude Code's own question menu.
+- The agent pushes with the owner's account. GitHub cannot tell an agent action from an owner action. Human approval must therefore come from Claude Code's own question menu (superseded by ADR-0002: a typed plugin command).
 - Advisory rules and model-typeable overrides are out of bounds.
 
 ## Decision
@@ -86,7 +86,7 @@ Option ids in this record use two-letter prefixes (PK, US, ME, RS, HA, PL). They
 |--------|------|------|
 | ME1. Branch protection with `ci-ok` required | Server-side. Covers every merger | Needs GitHub Pro on a private repository |
 | ME2. Make the repository public | Free branch protection and free Actions minutes | Exposes a private product. Not an option for the target case |
-| ME3. Plugin merge gate, a block on agent writes to the default branch, and a per-PR human menu approval (chosen) | Mechanical for every agent merge and default-branch write in Claude Code | A human merge in the web UI is not covered |
+| ME3. Plugin merge gate, a block on agent writes to the default branch, and a per-PR human menu approval (chosen. The approval channel is superseded by ADR-0002) | Mechanical for every agent merge and default-branch write in Claude Code | A human merge in the web UI is not covered |
 
 ### Review signal
 
@@ -106,7 +106,7 @@ The threat is the build model on the same disk as every credential.
 |--------|------|------|
 | HA1. Environment variable or flag | Simple | The model can type it |
 | HA2. Typed skill that writes a marker | Simple | The model can run the same write |
-| HA3. `AskUserQuestion` menu, recorded by a PostToolUse hook (chosen) | The human's selection is the approval. The recorder ignores a call whose `answers` field was pre-filled by a hook, and checks the full question shape | Same trust level as any file on a shared disk. An SDK host can answer |
+| HA3. `AskUserQuestion` menu, recorded by a PostToolUse hook (chosen, then superseded by ADR-0002) | The human's selection is the approval. The recorder ignores a call whose `answers` field was pre-filled by a hook, and checks the full question shape | Same trust level as any file on a shared disk. An SDK host can answer |
 
 ### Plugin language
 
