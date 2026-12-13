@@ -70,8 +70,6 @@ Also set `on.pull_request.types` to include `opened`, `synchronize`, `reopened` 
 
 ### Pin by commit SHA
 
-The SHA in [examples/consumer](examples/consumer) is a placeholder until a follow-up change pins it to the v0.1.0 commit. Consumers pin the v0.1.0 commit SHA, not the placeholder.
-
 Pin ci-guard by the full 40-character commit SHA of the release tag, with the tag in a comment. The policy test rejects a tag or a branch when `require_sha_pins` is true. Find the SHA with `git ls-remote https://github.com/OmarElaraby26/ci-guard v0.1.0`.
 
 To keep pins current, enable Dependabot for the `github-actions` ecosystem in the consumer repository. It updates the SHA and the version comment together.

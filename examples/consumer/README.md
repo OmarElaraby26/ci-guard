@@ -7,7 +7,7 @@ A minimal consumer repository layout for ci-guard. It passes the P1 policy test.
 
 Before you copy it:
 
-- Replace the ci-guard SHA (`0123456789abcdef0123456789abcdef01234567`) with a released commit SHA. P1 rule 9 rejects a tag or a branch.
+- The ci-guard actions are pinned to the v0.1.0 commit. Pin a released commit SHA in your own workflow. P1 rule 9 rejects a tag or a branch.
 - Replace the placeholder budget repository `example-org/app` and the job steps.
 - Keep `actions: read` on the `guard` job only. The guard needs it to read usage. Every other job keeps the workflow default of `contents: read`.
 

@@ -31,8 +31,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - id: guard
-        # Replace the SHA with a released commit of ci-guard.
-        uses: OmarElaraby26/ci-guard/actions/guard@0123456789abcdef0123456789abcdef01234567 # v0.1.0
+        uses: OmarElaraby26/ci-guard/actions/guard@cb3398d7702bbff001b1f3d0a2594bbf00000026 # v0.1.0
 
   lint:
     needs: guard
@@ -70,7 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: OmarElaraby26/ci-guard/actions/summary@0123456789abcdef0123456789abcdef01234567 # v0.1.0
+      - uses: OmarElaraby26/ci-guard/actions/summary@cb3398d7702bbff001b1f3d0a2594bbf00000026 # v0.1.0
         with:
           needs: ${{ toJSON(needs) }}
           required: ${{ needs.guard.outputs.required }}
