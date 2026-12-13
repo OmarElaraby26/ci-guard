@@ -23,7 +23,7 @@ The payload verification for #3 showed that this cannot work:
 
 So no hook can prove that a person chose a menu answer.
 
-Claude Code has an event that only a typed command fires. `UserPromptExpansion` runs "when a user-typed command expands into a prompt, before it reaches Claude". Typing a command bypasses `PreToolUse`, and the Skill tool does not fire `UserPromptExpansion` ([hooks](https://code.claude.com/docs/en/hooks)). `UserPromptSubmit`, by contrast, also fires for a scheduled task, a `/loop` iteration, a background subagent report and a message from another session (same source).
+Claude Code has an event that fires for a slash command entered as a prompt, and not for the model's `Skill` call, a scheduled firing or a background subagent report. The prompt can be interactive or a headless `-p` run, so the event alone does not prove a person typed it. Process binding handles headless and nested sessions (decision 5). `UserPromptExpansion` runs "when a user-typed command expands into a prompt, before it reaches Claude". Typing a command bypasses `PreToolUse`, and the Skill tool does not fire `UserPromptExpansion` ([hooks](https://code.claude.com/docs/en/hooks)). `UserPromptSubmit`, by contrast, also fires for a scheduled task, a `/loop` iteration, a background subagent report and a message from another session (same source).
 
 ## Decision
 
@@ -42,7 +42,7 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 
 ### Positive
 
-- The approval comes from an event that only a typed command fires. The model's `Skill` call, a scheduled firing and a background subagent report produced no record.
+- The approval comes from an event that fires for a typed command and not for the tested automated paths: the model's `Skill` call, a scheduled firing and a background subagent report produced no record. A headless run also fires it, so process binding rejects that record (Negative).
 - The model never sees the expansion, so it cannot act on the skill text.
 - The record binds the session, the Claude Code process and the head SHA. A stale approval, or one recorded by a resumed, headless, scripted or SDK-driven session, unlocks nothing in the agent's session.
 - The person sees the exact repository, PR and head SHA in the block reason.
@@ -70,7 +70,7 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 | TA2. Keep the menu and treat a hook-supplied answer as a configuration problem | Simple | Accepts that any installed hook can approve. The check would prove nothing |
 | TA3. Record from the PreToolUse state of `AskUserQuestion` | Uses documented fields | Parallel hooks do not see each other's `updatedInput`. Disproved in four configurations |
 | TA4. A typed command recorded on `UserPromptSubmit` | Typed by a person | Fires for scheduled tasks, `/loop`, background reports and cross-session messages |
-| TA5. A typed command recorded on `UserPromptExpansion`, with a `Skill` deny, session binding and process binding (chosen) | Fires for a typed command, proved with a person at a terminal in #3. Tested against four automated paths | Headless and resumed runs also fire it, so the design depends on process binding (T8). Approvals do not survive a restart |
+| TA5. A typed command recorded on `UserPromptExpansion`, with a `Skill` deny, session binding and process binding (chosen) | Fires for a typed command, proved with a person at a terminal in #3. Did not fire for the model's `Skill` call, a scheduled firing or a background report | Headless and resumed runs also fire it, so the design depends on process binding (T8). Approvals do not survive a restart |
 | TA6. Session binding without process binding | Simple | A resume reuses the session ID, so a headless resume approves for the agent. Rejected by the Solution Architect review |
 | TA7. An interactive-session signal (terminal, pseudo-terminal or payload field) | Would reject headless runs directly | No documented field. Hooks have no controlling terminal. `tmux` or `script` gives a pseudo-terminal |
 

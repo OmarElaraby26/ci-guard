@@ -38,8 +38,8 @@ The design went through four Solution Architect review rounds and one code revie
 | Reviewer agent | A Claude Code subagent whose `subagent_type` is in `review.agent_types`. |
 | Verdict record | A file that the plugin writes from a reviewer agent's result. It holds `APPROVED` or `CHANGES_REQUESTED` for one PR head SHA. It is the review signal. |
 | Nonce | A fresh random value that the plugin puts in a reviewer prompt. A verdict counts only when it repeats that value. |
-| Approval record | A single-use file that the plugin writes only when a person types `/ci-guard:approve` (section 10.5). |
-| Typed approval | An approval that exists only because a person typed the plugin command at the Claude Code prompt. |
+| Approval record | A single-use file that the plugin writes when `/ci-guard:approve` is entered as a prompt. It is bound to the session and the Claude Code process that recorded it (section 10.5). |
+| Typed approval | An approval recorded from `/ci-guard:approve` entered at the agent's own Claude Code prompt. A headless or nested session can also enter the command, so process binding decides which records count (section 10.5). |
 | Process binding | A record stores the PID and start time of the Claude Code process that spawned the recording hook, found by process structure, not by name. A gate accepts it only from the same process (section 10.5). |
 | Guarded repository | A repository whose base branch holds a valid config file, or that the plugin has seen guarded before (section 10.2). |
 | Head SHA | The commit SHA at the tip of the PR branch, as the GitHub API reports it. |
@@ -822,7 +822,7 @@ Bootstrap: the first consumer PR adds the config file. Its base has no config, s
 - No server-side merge block. A human web merge passes every check. Mitigation: the default branch runs every job.
 - Over the block line, CI skips the heavy tier and `ci-ok` stays green. A human can then merge in the web UI with the heavy tier skipped (accepted residual). For an agent, gate M still needs the heavy jobs, or a `merge-without-ci` approval.
 - The review signal depends on prompt replacement by `updatedInput` and on the `Agent` result in `tool_response`. The verification proved both for a foreground call (T2). The gate sets `run_in_background: false`, because the default ran in the background in the verification.
-- The human channel depends on `UserPromptExpansion` firing for a typed command and for nothing automated. The #3 verification captured a person typing the command, and a model `Skill` call, a scheduled firing and a background report that recorded nothing. The cross-session case rests on documentation.
+- The human channel depends on `UserPromptExpansion` firing for a slash command entered as a prompt, interactive or headless, and not for the model's `Skill` call, scheduled firings or background reports. Process binding rejects records from headless and nested sessions. The #3 verification captured a person typing the command, and a model `Skill` call, a scheduled firing and a background report that recorded nothing. The cross-session case rests on documentation.
 - A headless, resumed or nested session can fire `UserPromptExpansion` with the agent's `session_id`. Process binding is the control. If T8 cannot prove it on Linux and macOS, the plugin build stops and the design returns to review.
 - A restart of Claude Code drops every unused approval, because the process pair changes.
 - Keystroke injection into the agent's own interactive process (`tmux send-keys`, `screen -X stuff`, terminal remote control, `claude attach`, Remote Control) produces a real typed command. It cannot be fully closed in software on a shared terminal. Rule C is a backstop, and the on-screen block reason and `approvals.log` are detective controls (section 10.5).
