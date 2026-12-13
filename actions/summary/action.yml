@@ -1,0 +1,22 @@
+name: ci-guard summary
+description: Fail when the guard failed or a required job did not succeed. Run it in the ci-ok job.
+author: OmarElaraby26
+inputs:
+  needs:
+    description: The `toJSON(needs)` text of the ci-ok job.
+    required: true
+  required:
+    description: The guard `required` output.
+    required: false
+    default: '[]'
+  guard-job:
+    description: Id of the guard job in `needs`.
+    required: false
+    default: guard
+  budget-skipped:
+    description: The guard `budget_skipped` output. When set, the summary repeats the budget warning.
+    required: false
+    default: '[]'
+runs:
+  using: node24
+  main: dist/index.cjs
