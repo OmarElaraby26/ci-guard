@@ -10,7 +10,7 @@ const join = (root, rel) => (posix(root) === '.' || posix(root) === '' ? rel : `
  * The guard action's logic, with every side effect injected.
  * @param {object} d
  * @param {{event: string, repository: string, draft: boolean, now: Date}} d.ctx
- * @param {{config: string, root: string}} d.inputs
+ * @param {{config: string, root: string, usageRead?: string}} d.inputs
  * @param {{readText(p: string): string, listDir(p: string): string[], exists(p: string): boolean}} d.fs
  * @param {{diffNames(): string[]}} d.git
  * @param {{get: Function}} d.http
@@ -58,7 +58,7 @@ export async function runGuard({ ctx, inputs, fs, git, http, cache, clock }) {
   let usd = null;
   let state = 'unknown';
   let cacheStatus = 'disabled';
-  if (needsBudgetRead({ event: ctx.event, draft: ctx.draft })) {
+  if (inputs.usageRead === 'always' || needsBudgetRead({ event: ctx.event, draft: ctx.draft })) {
     let entries = {};
     if (cache) {
       try {

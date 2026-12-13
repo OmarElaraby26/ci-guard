@@ -19,10 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: actionlint 1.7.12
@@ -55,29 +55,37 @@ jobs:
 
   selftest:
     name: self-test of the actions
+    needs: [test, actionlint]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: T4, the workflow token lists runs and jobs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/prove-actions-api.mjs
       - name: guard, first run (saves the usage cache entry)
         id: g1
         uses: ./actions/guard
         with:
           root: examples/consumer
+          usage-read: always
       - name: guard, second run (restores it)
         id: g2
         uses: ./actions/guard
         with:
           root: examples/consumer
+          usage-read: always
       - name: T6, the second run restored the cache entry the first run saved
         env:
           FIRST: ${{ steps.g1.outputs.usage_cache }}
@@ -103,7 +111,3 @@ jobs:
         env:
           OUTCOME: ${{ steps.red.outcome }}
         run: test "$OUTCOME" = "failure"
-      - name: T4, the workflow token lists runs and jobs
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/prove-actions-api.mjs

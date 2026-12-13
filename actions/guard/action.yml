@@ -10,6 +10,10 @@ inputs:
     description: Directory that holds the config file and the `.github` folder. Use the default except for a self-test.
     required: false
     default: .
+  usage-read:
+    description: auto reads usage for pushes and ready pull requests only (design 7.4). always also reads it for drafts. Used by the self-test.
+    required: false
+    default: auto
   token:
     description: Token for the Actions API. The caller grants `actions - read`.
     required: false

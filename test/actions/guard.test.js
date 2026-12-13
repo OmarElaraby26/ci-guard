@@ -60,6 +60,14 @@ test('draft pull request runs the fast tier and reads no usage', async () => {
   assert.equal(r.outputs.usage_usd, '');
 });
 
+test('usage-read always reads usage for a draft too, without adding jobs', async () => {
+  const log = [];
+  const r = await go({ ctx: { draft: true }, inputs: { usageRead: 'always' }, http: recordedHttp(usageRoutes(), log) });
+  assert.ok(log.length > 0);
+  assert.equal(r.outputs.usage_usd, '0.0060');
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test']);
+});
+
 test('push runs every job', async () => {
   const r = await go({ ctx: { event: 'push' } });
   assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'e2e']);

@@ -43,7 +43,7 @@ async function main() {
   }
   const res = await runGuard({
     ctx: { event: process.env.GITHUB_EVENT_NAME ?? '', repository: process.env.GITHUB_REPOSITORY ?? '', draft, now },
-    inputs: { config: core.getInput('config') || '.github/ci-guard.json', root: core.getInput('root') || '.' },
+    inputs: { config: core.getInput('config') || '.github/ci-guard.json', root: core.getInput('root') || '.', usageRead: core.getInput('usage-read') || 'auto' },
     fs: fsPort,
     git: {
       diffNames: () =>

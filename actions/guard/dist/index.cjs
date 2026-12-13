@@ -83844,7 +83844,7 @@ async function runGuard({ ctx, inputs, fs: fs8, git, http: http3, cache: cache2,
   let usd = null;
   let state3 = "unknown";
   let cacheStatus = "disabled";
-  if (needsBudgetRead({ event: ctx.event, draft: ctx.draft })) {
+  if (inputs.usageRead === "always" || needsBudgetRead({ event: ctx.event, draft: ctx.draft })) {
     let entries = {};
     if (cache2) {
       try {
@@ -83945,7 +83945,7 @@ async function main() {
   }
   const res = await runGuard({
     ctx: { event: process.env.GITHUB_EVENT_NAME ?? "", repository: process.env.GITHUB_REPOSITORY ?? "", draft, now },
-    inputs: { config: getInput("config") || ".github/ci-guard.json", root: getInput("root") || "." },
+    inputs: { config: getInput("config") || ".github/ci-guard.json", root: getInput("root") || ".", usageRead: getInput("usage-read") || "auto" },
     fs: fsPort,
     git: {
       diffNames: () => (0, import_node_child_process.execFileSync)("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean)
