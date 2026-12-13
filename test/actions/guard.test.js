@@ -115,11 +115,12 @@ test('unreadable changed files: warning, default class runs', async () => {
   assert.match(levels(r, 'warning').join('\n'), /fetch-depth 2/);
 });
 
-test('unknown runner labels are reported', async () => {
+test('unknown runner labels are excluded from the estimate and reported', async () => {
   const routes = usageRoutes();
   routes[`/repos/${REPO}/actions/runs/1/jobs?filter=all`].jobs[0].labels = ['gpu-large'];
   const r = await go({ http: recordedHttp(routes) });
-  assert.match(levels(r, 'warning').join('\n'), /unknown runner labels.*gpu-large/);
+  assert.match(levels(r, 'warning').join('\n'), /not identified as GitHub-hosted.*gpu-large/);
+  assert.equal(r.outputs.usage_usd, '0.0000');
 });
 
 test('invalid config fails the job with every error and sets no outputs', async () => {

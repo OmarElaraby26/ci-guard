@@ -87,7 +87,7 @@ export async function runGuard({ ctx, inputs, fs, git, http, cache, clock }) {
         note('warning', `usage cache save failed: ${err.message}`);
       }
     }
-    if (usage.unknownLabels.length) note('warning', `unknown runner labels priced at the highest rate: ${usage.unknownLabels.join(', ')}`);
+    if (usage.unknownLabels.length) note('warning', `jobs on runners not identified as GitHub-hosted are excluded from the estimate; runner labels: ${usage.unknownLabels.join(', ')}`);
     if (usage.state === 'unknown') {
       note('warning', `Actions usage is unknown (${usage.reason}); every job runs`);
     } else {

@@ -20,8 +20,9 @@ const read = (over = {}) =>
 // run 101: lint 61s -> 2 min linux 0.012; test 180s -> 3 min 0.018; win 30s -> 1 min 0.010; mac 1s -> 1 min 0.062 = 0.102
 // run 102: attempt 1 lint 120s -> 2 min 0.012; attempt 2 lint 10s -> 1 min 0.006; self-hosted 30 min -> 0 = 0.018
 // run 103: lint 60s -> 1 min 0.006; in-flight test ignored = 0.006
-// run 104: unknown label "gpu-large", 30s -> 1 min at the highest price 0.062
-const EXPECTED = 0.102 + 0.018 + 0.006 + 0.062;
+// run 104: unknown label "gpu-large", 30s -> excluded and reported (bug #14), 0
+// run 105: hosted lint 60s -> 1 min 0.006; self-hosted 30 min -> 0; third-party 40 min -> excluded and reported
+const EXPECTED = 0.102 + 0.018 + 0.006 + 0 + 0.006;
 
 test('period helpers use the UTC calendar month', () => {
   assert.equal(periodStart(new Date('2026-12-31T23:59:59Z')), '2026-12-01');
@@ -52,21 +53,33 @@ test('reads usage from recorded fixtures: round-up, prices, attempts, in-flight,
   const u = await read();
   assert.equal(u.state, 'ok');
   assert.ok(Math.abs(u.usd - EXPECTED) < 1e-9, `got ${u.usd}, want ${EXPECTED}`);
-  assert.deepEqual(u.unknownLabels, ['gpu-large']);
+  assert.deepEqual(u.unknownLabels, ['gpu-large', 'example-4vcpu-ubuntu-2204']);
   assert.deepEqual(u.byRepo, { [REPO]: u.usd });
+});
+
+test('only GitHub-hosted minutes count: self-hosted and third-party jobs add nothing (#14)', async () => {
+  const only105 = routes();
+  only105[`/repos/${REPO}/actions/runs?created=%3E%3D2026-12-01`] = { workflow_runs: [api.runs.workflow_runs[4]] };
+  const u = await read({ http: recordedHttp(only105) });
+  assert.ok(Math.abs(u.usd - 0.006) < 1e-9, `got ${u.usd}`);
+  assert.deepEqual(u.unknownLabels, ['example-4vcpu-ubuntu-2204']);
+});
+
+test('a third-party label that merely contains ubuntu is not GitHub-hosted', () => {
+  assert.equal(runnerClass(['example-4vcpu-ubuntu-2204']), null);
 });
 
 test('requests list jobs with filter=all and never use the timing endpoint', async () => {
   const log = [];
   await read({ http: recordedHttp(routes(), log) });
   assert.ok(log.every((p) => !p.includes('/timing')));
-  assert.equal(log.filter((p) => p.includes('/jobs?filter=all')).length, 4);
+  assert.equal(log.filter((p) => p.includes('/jobs?filter=all')).length, 5);
 });
 
 test('only completed run attempts are cached', async () => {
   const u = await read();
   assert.deepEqual(Object.keys(u.entries).sort(), [
-    `${REPO}:101:1`, `${REPO}:102:1`, `${REPO}:102:2`, `${REPO}:104:1`,
+    `${REPO}:101:1`, `${REPO}:102:1`, `${REPO}:102:2`, `${REPO}:104:1`, `${REPO}:105:1`,
   ]);
   assert.ok(!(`${REPO}:103:1` in u.entries), 'in-progress run is not cached');
 });
@@ -211,4 +224,24 @@ test('budget state thresholds', () => {
   // plugin base is the full 12: 9.72 is only 81 percent
   assert.equal(budgetState(9.72, b, { ci: false }).state, 'warn');
   assert.equal(budgetState(10.8, b, { ci: false }).state, 'block');
+});
+
+test('recorded jobs-API payloads: only GitHub-hosted minutes count, third-party jobs are reported (#14)', async () => {
+  const rec = jsonFixture('core/usage-api-recorded.json');
+  const r = { [`/repos/${REPO}/actions/runs?created=%3E%3D2026-12-01`]: rec.runs };
+  for (const [id, body] of Object.entries(rec.jobs)) r[`/repos/${REPO}/actions/runs/${id}/jobs?filter=all`] = body;
+  const u = await readUsage({ http: recordedHttp(r), repos: [REPO], budget, now: NOW, deadlineSeconds: 30 });
+  assert.equal(u.state, 'ok', u.reason);
+  // 19 GitHub-hosted ubuntu-latest jobs add up to 25 whole minutes. The 26 third-party jobs
+  // ran 54 minutes, which the 0.1.0 reader priced at the macOS rate (3.348 dollars).
+  assert.ok(Math.abs(u.usd - 25 * 0.006) < 1e-9, `got ${u.usd}`);
+  assert.deepEqual(u.unknownLabels, ['third-party-ubuntu-latest-2-vcpu']);
+});
+
+test('only the documented hosted label prefixes match: ubuntu-, windows-, macos-', () => {
+  assert.equal(runnerClass(['ubuntu-24.04-arm']), 'linux');
+  assert.equal(runnerClass(['ubuntu']), null);
+  assert.equal(runnerClass(['ubuntuserver']), null);
+  assert.equal(runnerClass(['windows']), null);
+  assert.equal(runnerClass(['macosx']), null);
 });
