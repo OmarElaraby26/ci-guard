@@ -1,6 +1,34 @@
 # Build proofs for ticket #4 (design section 18, tasks T4, T6, T7)
 
-Status: T7 is recorded below. T4 and T6 results are added after the first CI run of the pull request.
+Status: T4 (public repository), T6 and T7 are recorded. T4 on a private repository is not done yet.
+
+## T4: `GITHUB_TOKEN` with `actions: read` lists runs and jobs
+
+Result on this public repository: proved. Source: the `self-test of the actions` job of CI run 49126100369 (head `2c59b5d`), step "T4, the workflow token lists runs and jobs", which runs `scripts/prove-actions-api.mjs` with `permissions: actions: read`.
+
+| Check | Observed |
+|-------|----------|
+| `GET /repos/{owner}/{repo}/actions/runs?created=>=<month start>` | HTTP 200, 2 runs, every run has an integer `run_attempt` |
+| `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=all` | HTTP 200, `total_count` 3, 2 completed |
+| `x-accepted-github-permissions` header, both calls | `actions=read` |
+| Sample completed job | `run_attempt` 1, `started_at` and `completed_at` present, `labels` `["ubuntu-latest"]` |
+| Rate limit header | 4999 of 5000 |
+
+The header maps the two endpoints to the `actions: read` permission by name, which closes the gap that design section 7.4 notes ("no sentence maps `actions: read` to these endpoints"). The fallback (usage `unknown`, every job runs) is covered by unit tests.
+
+Not proved: the same call on a private repository. The proof script is `scripts/prove-actions-api.mjs`. A private repository needs a workflow with `permissions: actions: read` that runs it with `GITHUB_TOKEN`. The expected log is HTTP 200 on both calls and `accepted_permissions` of `actions=read`. The owner folds this into a later ticket.
+
+## T6: `@actions/cache` save and restore from inside a JavaScript action
+
+Result: proved. Source: the same CI run, steps "guard, first run" and "guard, second run". The guard action ran twice in one job with `usage-read: always`.
+
+- First run: `saved usage cache entry ci-guard-usage-2026-12-49126100369-1`, output `usage_cache=miss`.
+- Second run: `Cache hit for: ci-guard-usage-2026-12-49126100369-1`, `Cache restored successfully`, output `usage_cache=hit`.
+- The step "T6, the second run restored the cache entry the first run saved" printed `first=miss second=hit usage_usd=0.0300 jobs=["lint","test"]` and passed.
+
+The restore used the prefix `ci-guard-usage-2026-12-` and found the entry that the first run saved. The same guard run also read usage from the Actions API (`usage_usd=0.0300`), so T4 and T6 are exercised by the real action and not only by the script.
+
+Cause of the first failed self-test (head `24b56e4`): the pull request was a draft, and a draft skips the usage read by design (design 7.4), so the cache showed `disabled` and usage was empty. The guard now has a `usage-read` input (`auto` by default, `always` in the self-test).
 
 ## T7: validator, shell tokenizer and hook failure behaviour
 
