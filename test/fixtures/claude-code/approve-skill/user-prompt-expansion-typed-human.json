@@ -1,0 +1,14 @@
+{
+  "command_args": "merge",
+  "command_name": "ci-guard:approve",
+  "command_source": "plugin",
+  "cwd": "/SCRATCH_PROJECT",
+  "expansion_type": "slash_command",
+  "hook_event_name": "UserPromptExpansion",
+  "permission_mode": "auto",
+  "prompt": "/ci-guard:approve merge",
+  "prompt_id": "PROMPT_ID",
+  "scratchpad_dir": "/SCRATCHPAD",
+  "session_id": "SESSION_ID",
+  "transcript_path": "/TRANSCRIPT_PATH.jsonl"
+}
