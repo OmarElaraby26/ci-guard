@@ -28,9 +28,9 @@ export function periodId(date) {
 export function runnerClass(labels) {
   const lower = (labels ?? []).map((l) => String(l).toLowerCase());
   if (lower.includes('self-hosted')) return 'self-hosted';
-  if (lower.some((l) => l.startsWith('ubuntu'))) return 'linux';
-  if (lower.some((l) => l.startsWith('windows'))) return 'windows';
-  if (lower.some((l) => l.startsWith('macos'))) return 'macos';
+  if (lower.some((l) => l.startsWith('ubuntu-'))) return 'linux';
+  if (lower.some((l) => l.startsWith('windows-'))) return 'windows';
+  if (lower.some((l) => l.startsWith('macos-'))) return 'macos';
   return null;
 }
 

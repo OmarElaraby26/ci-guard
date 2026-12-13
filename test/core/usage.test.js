@@ -225,3 +225,23 @@ test('budget state thresholds', () => {
   assert.equal(budgetState(9.72, b, { ci: false }).state, 'warn');
   assert.equal(budgetState(10.8, b, { ci: false }).state, 'block');
 });
+
+test('recorded jobs-API payloads: only GitHub-hosted minutes count, third-party jobs are reported (#14)', async () => {
+  const rec = jsonFixture('core/usage-api-recorded.json');
+  const r = { [`/repos/${REPO}/actions/runs?created=%3E%3D2026-12-01`]: rec.runs };
+  for (const [id, body] of Object.entries(rec.jobs)) r[`/repos/${REPO}/actions/runs/${id}/jobs?filter=all`] = body;
+  const u = await readUsage({ http: recordedHttp(r), repos: [REPO], budget, now: NOW, deadlineSeconds: 30 });
+  assert.equal(u.state, 'ok', u.reason);
+  // 19 GitHub-hosted ubuntu-latest jobs add up to 25 whole minutes. The 26 third-party jobs
+  // ran 54 minutes, which the 0.1.0 reader priced at the macOS rate (3.348 dollars).
+  assert.ok(Math.abs(u.usd - 25 * 0.006) < 1e-9, `got ${u.usd}`);
+  assert.deepEqual(u.unknownLabels, ['third-party-ubuntu-latest-2-vcpu']);
+});
+
+test('only the documented hosted label prefixes match: ubuntu-, windows-, macos-', () => {
+  assert.equal(runnerClass(['ubuntu-24.04-arm']), 'linux');
+  assert.equal(runnerClass(['ubuntu']), null);
+  assert.equal(runnerClass(['ubuntuserver']), null);
+  assert.equal(runnerClass(['windows']), null);
+  assert.equal(runnerClass(['macosx']), null);
+});
