@@ -1,7 +1,7 @@
 # Technical design: ci-guard, a framework-independent CI usage guard
 
-Status: approved by the Solution Architect and the code reviewer. Ready for build tickets. This document ships no code.
-Ticket: #1. Decision record: [ADR-0001](../adr/0001-layered-ci-guard.md).
+Status: approved by the Solution Architect and the code reviewer. Amended by #10 (typed approvals), pending Solution Architect review. This document ships no code.
+Ticket: #1, amended by #10. Decision records: [ADR-0001](../adr/0001-layered-ci-guard.md), [ADR-0002](../adr/0002-typed-command-approvals.md).
 
 ## 1. Outcome and next action
 
@@ -10,12 +10,14 @@ It has two products: a pair of GitHub JavaScript actions for the CI policy, and 
 No part depends on an agent framework other than Claude Code itself.
 
 The design assumes the hardest case: a private repository on GitHub Free. There, GitHub cannot block a merge, because branch protection needs GitHub Pro.
-The Claude Code plugin blocks agent merges and agent writes to the default branch instead. Every agent merge needs a human menu approval.
+The Claude Code plugin blocks agent merges and agent writes to the default branch instead. Every agent merge needs a human approval, which a person gives by typing a plugin command.
 Nothing blocks a human who merges in the GitHub web UI.
 
 The review signal is a reviewer verdict that the plugin records itself. It needs no second GitHub account, no GitHub App and no new token.
 
-Next action: cut the build tickets in the order of ADR-0001 "Implementation". Build tasks T1 to T3 come first in the plugin build (section 18).
+Next action: the Solution Architect reviews the #10 amendment (sections 7.2, 10.1, 10.2, 10.4, 10.5, 12, 13, 16, 18 and ADR-0002). The plugin build continues after that review. Build tasks T8 and T9 come first (section 18).
+
+The #10 amendment follows the payload verification of #3 ([verification](../verification/claude-code-payloads.md), added by PR #9). That verification showed that a menu answer cannot prove a human chose it. Human approvals are now a typed plugin command (section 10.5).
 
 The design went through four Solution Architect review rounds and one code review. The decisions those rounds produced are in section 17.
 
@@ -34,11 +36,12 @@ The design went through four Solution Architect review rounds and one code revie
 | Reviewer agent | A Claude Code subagent whose `subagent_type` is in `review.agent_types`. |
 | Verdict record | A file that the plugin writes from a reviewer agent's result. It holds `APPROVED` or `CHANGES_REQUESTED` for one PR head SHA. It is the review signal. |
 | Nonce | A fresh random value that the plugin puts in a reviewer prompt. A verdict counts only when it repeats that value. |
-| Approval record | A file that the plugin writes only after a human selects `Approve` in Claude Code's question menu. |
+| Approval record | A single-use file that the plugin writes only when a person types `/ci-guard:approve` (section 10.5). |
+| Typed approval | An approval that exists only because a person typed the plugin command at the Claude Code prompt. |
 | Guarded repository | A repository whose base branch holds a valid config file, or that the plugin has seen guarded before (section 10.2). |
 | Head SHA | The commit SHA at the tip of the PR branch, as the GitHub API reports it. |
 | Backstop | A control that reads command text. It lowers risk but cannot see every spelling. Hooks and the model's tools run as one user on one disk, so no command-text check is a proof. |
-| Rule ids | B (budget guard), D (default-branch and write guard), E1 to E5 (agent working rules), R1 (reviewer waits for green), M (merge gate), P1 (policy test), P2 (protected files), MCP (MCP gate). Build tasks use T1 to T7. |
+| Rule ids | B (budget guard), C (no nested Claude Code session), D (default-branch and write guard), E1 to E5 (agent working rules), R1 (reviewer waits for green), M (merge gate), P1 (policy test), P2 (protected files), MCP (MCP gate). Build tasks use T1 to T7. |
 
 ## 3. Context and decisions
 
@@ -57,7 +60,7 @@ These decisions are final. Section 17 records how the review rounds produced the
 | Managed settings | Not used | P2 protects the settings files as a backstop (section 10.6). |
 | Agent framework dependency | None | No adapter and no dual approval. The hook-skip hardening is plugin rule E5. |
 | Review signal | A verdict that the plugin records from the reviewer agent | No second GitHub account and no GitHub App (section 10.4). |
-| Overrides | None that the model can type | Every exception is a human menu selection, recorded by a plugin hook. |
+| Overrides | None that the model can type | Every exception is a typed approval, recorded by a plugin hook (section 10.5). |
 | Future form | A reusable Claude Code skill | The plugin is the package. Its skill and hooks install with one command. |
 
 ## 4. Goals and non-goals
@@ -168,7 +171,7 @@ Schema rules that the validator enforces:
 - Glob subset: `*` matches inside one path segment, `**/` matches zero or more directories, a bare `**` matches anything, and everything else is literal.
 - `budget.warn_pct` is lower than `budget.block_pct`. Both are between 1 and 100.
 - `budget.ci_reserve_usd` is lower than `budget.amount_usd`.
-- `review.agent_types` is optional. Its default is the reviewer agent that the plugin ships (`plugin/agents/reviewer.md`). A consumer that sets its own reviewer types must also list their definition files in `review.agent_definitions`.
+- `review.agent_types` is optional. Its default is `["ci-guard:reviewer"]`, the reviewer agent that the plugin ships (`plugin/agents/reviewer.md`). Claude Code addresses a plugin agent as `<plugin>:<agent>`, so the value in `subagent_type` is `ci-guard:reviewer` ([verification](../verification/claude-code-payloads.md), "Plugin agent name"). A consumer that sets its own reviewer types uses the value that appears in `subagent_type`: `<plugin>:<agent>` for a plugin agent, the plain name for a project agent. It must also list their definition files in `review.agent_definitions`.
 - `protected_files` includes the config file and every path in `review.agent_definitions`.
 - Unknown keys fail validation. A typo cannot turn a rule off.
 
@@ -275,7 +278,7 @@ Steps inside the one job:
    - Read usage for this repository with the rules below. Compare it with `amount_usd - ci_reserve_usd`.
    - At or above `warn_pct`: write a warning annotation with the figure.
    - At or above `block_pct`, on a `pull_request` event: remove the heavy-tier jobs from `jobs` and from `required`, and list them in `budget_skipped`. Write a warning annotation: "heavy tier skipped: CI budget at N percent". `ci-ok` does not fail. A push to the default branch keeps every job, so the default branch keeps full coverage.
-   - Effect on an agent merge: gate M (section 10.3) still requires every class job to succeed on the head. Rule B also blocks a merge at `block_pct`. An agent merge over the block line therefore needs three menu approvals: `push-over-budget`, `merge-without-ci` and `merge`.
+   - Effect on an agent merge: gate M (section 10.3) still requires every class job to succeed on the head. Rule B also blocks a merge at `block_pct`. An agent merge over the block line therefore needs three typed approvals: `push-over-budget`, `merge-without-ci` and `merge`.
    - Effect on a human merge, accepted residual: `ci-ok` is green with the heavy tier skipped. A human can merge such a PR in the web UI, and nothing blocks it.
    - Unknown usage (API error or deadline): write a warning annotation and run every job. L0 is the hard stop, so a failed read must not stop CI.
 5. Policy test P1 (section 7.6). A violation fails the job.
@@ -337,7 +340,7 @@ Limit: a PR can change the workflow, the config and the action pin together. CI 
 - Branch protection on a private repository needs GitHub Pro. The plans page lists "Protected branches" under Pro's tools "in private repositories" ([GitHub plans](https://docs.github.com/en/get-started/learning-about-github/githubs-plans)). During design, a private repository on GitHub Free returned HTTP 403 for the branch protection and rulesets APIs.
 - So GitHub cannot block a merge on such a repository. No ci-guard component changes that.
 - What enforces merges instead:
-  1. The plugin merge gate (section 10.3, gate M). It blocks an agent merge in Claude Code unless `ci-ok` passed on the head, the change class check passed against the base config, a recorded reviewer verdict approved the head, and a human approved this merge in the question menu.
+  1. The plugin merge gate (section 10.3, gate M). It blocks an agent merge in Claude Code unless `ci-ok` passed on the head, the change class check passed against the base config, a recorded reviewer verdict approved the head, and a person approved this merge by typing `/ci-guard:approve merge <PR>`.
   2. The human approval itself. Every agent merge needs a `merge` approval record for the PR and its head SHA.
   3. Rule D (section 10.3). It blocks every agent write to the default branch, so an agent cannot go around the PR path.
 - What stays unenforceable: a human who merges in the GitHub web UI, or with `gh` in a terminal outside Claude Code. The default branch run after the merge still runs every job, so a bad merge shows red on the default branch.
@@ -363,8 +366,8 @@ ci-guard ships guidance in `docs/pre-push.md`, not a hook. The consumer chooses 
 plugin/.claude-plugin/plugin.json manifest: name "ci-guard", version
 plugin/hooks/hooks.json           hook wiring (section 10.2)
 plugin/hooks/run.sh               POSIX wrapper: checks for node and gh, then runs the entrypoint
-plugin/skills/approve/SKILL.md    /ci-guard:approve, disable-model-invocation: true
-plugin/agents/reviewer.md         default reviewer agent (review.agent_types default)
+plugin/skills/approve/SKILL.md    /ci-guard:approve, disable-model-invocation: true, no effect of its own
+plugin/agents/reviewer.md         default reviewer agent, addressed as ci-guard:reviewer
 plugin/dist/                      bundled entrypoints, built from src/plugin and src/core
 ```
 
@@ -372,31 +375,35 @@ plugin/dist/                      bundled entrypoints, built from src/plugin and
 - State lives in `${CLAUDE_PLUGIN_DATA}`, which is "kept across plugin updates" (same source). State never goes in `${CLAUDE_PLUGIN_ROOT}`, which "changes when the plugin updates".
 - Install: `claude plugin marketplace add OmarElaraby26/ci-guard`, then `claude plugin install ci-guard@ci-guard` ([plugin marketplaces](https://code.claude.com/docs/en/plugin-marketplaces)). A consumer repository enables it for every session in its `.claude/settings.json` with `extraKnownMarketplaces` and `enabledPlugins`.
 - Prerequisites: `node` 24 and `gh` logged in with read access to the consumer repository. No other token. The `gh` login is the user's own.
+- The skill `approve` exists only so that `/ci-guard:approve` is a command a person can type. Its body tells the reader that the hook records the approval and that the skill itself does nothing. The model can still receive that body in one case (section 10.5), so the body must carry no instruction that has an effect.
+- Claude Code addresses the plugin's reviewer agent as `ci-guard:reviewer` ([verification](../verification/claude-code-payloads.md), "Plugin agent name").
 
 ### 10.2 Hook list
 
 | Event | Matcher | Entrypoint | Rules |
 |-------|---------|------------|-------|
-| PreToolUse | `Bash` | `bash-gate` | B, D, E1, E2, E3 (record), E4, E5, M, P2 (Bash writes) |
+| PreToolUse | `Bash` | `bash-gate` | B, C, D, E1, E2, E3 (record), E4, E5, M, P2 (Bash writes) |
 | PreToolUse | `Edit\|Write\|MultiEdit\|NotebookEdit` | `edit-gate` | P2 protected files, plugin install folder and plugin state |
 | PreToolUse | `Agent\|Task` | `review-gate` | R1, then the reviewer call rewrite (section 10.4) |
 | PreToolUse | `mcp__.*` | `mcp-gate` | MCP: denies GitHub MCP tools that are not on the read allow list |
+| PreToolUse | `Skill` | `skill-gate` | Denies the `Skill` tool for `ci-guard:approve` (section 10.5) |
+| UserPromptExpansion | `ci-guard:approve` | `approval-recorder` | Writes approval records from a typed command, then blocks the expansion (section 10.5) |
 | PostToolUse | `Agent\|Task` | `review-recorder` | Writes verdict records (section 10.4) |
-| PostToolUse | `AskUserQuestion` | `approval-recorder` | Writes approval records |
 | PostToolUse | `Bash` | `bash-post` | E3 settlement, end of `workflow-change` records on merge |
 | PostToolUseFailure | `Bash` | `bash-post` | E3 settlement after a failed call |
 | PostToolUseFailure | `Agent\|Task` | `review-recorder` | Marks a pending review used after a failed reviewer run |
 
 - A matcher that is a plain name or a `|` list matches exactly. Other text is an unanchored JavaScript regular expression ([hooks](https://code.claude.com/docs/en/hooks)).
 - A PreToolUse hook blocks with `permissionDecision: "deny"` and a reason. "deny > defer > ask > allow" when hooks disagree (same source).
-- `PostToolUseFailure` exists and adds `error`, `is_interrupt` and `duration_ms` (same source).
+- `PostToolUseFailure` exists and adds `error`, `is_interrupt` and `duration_ms` (same source). A Bash call that exits non-zero fires `PostToolUseFailure`, not `PostToolUse` ([verification](../verification/claude-code-payloads.md), T5).
+- No hook of the plugin uses `UserPromptSubmit`. That event also fires for a scheduled task, a `/loop` iteration, a background subagent report and a message from another session ([hooks](https://code.claude.com/docs/en/hooks)), so it cannot tell a person from an automated prompt.
 - Fail closed: a hook that exits with a code other than 0 or 2 is a non-blocking error in Claude Code. Each entrypoint therefore catches every error. For a call that matches a guarded action, it returns `deny` with the error. For any other call, it returns allow. `run.sh` exits 2 when `node` is missing, so a missing runtime blocks Bash instead of failing open. Build task T7 checks whether the per-hook `onFailure: "block"` field gives the same result without relying on the catch-all alone.
 - Fast path: `bash-gate` first tests the raw command for `git`, `gh`, `curl`, `wget` and write operators. It exits before any API call for other commands.
 - Target repository: from `--repo` or `-R` when present. Otherwise from git, using the payload `cwd`, each leading `cd`, and each `-C`. Git resolves the repository, not free text.
 - Opt-in, fail closed after opt-in:
   - A repository becomes guarded when the plugin first reads a valid config file on its default branch. The plugin then records the repository in `${CLAUDE_PLUGIN_DATA}/guarded.json`.
   - A repository is also guarded when its committed `.claude/settings.json` enables the plugin.
-  - A guarded repository whose default branch has no config file, or an invalid one, fails closed for every guarded action. Only a `remove-guard` menu approval ends the guard. So a deleted config never turns the gates off silently.
+  - A guarded repository whose default branch has no config file, or an invalid one, fails closed for every guarded action. Only a `remove-guard` typed approval ends the guard. So a deleted config never turns the gates off silently.
   - A repository that was never guarded and has no config file is not guarded. The hook prints one notice per session.
   - When the API cannot be reached for a repository that is not in `guarded.json`, the plugin cannot tell whether it is guarded. It denies the guarded actions with a notice. Those actions need the network anyway, so the cost is small.
 - Command parsing uses a maintained shell tokenizer (candidate: the `shell-quote` npm package), not regular expressions. It splits simple commands, removes quoted data, and recurses into every `sh -c`, `bash -c` and `eval` body.
@@ -417,6 +424,7 @@ Each rule is a hook decision. Every exception is an approval record (section 10.
 | R1 | Reviewer waits for green fast tier | An `Agent` or `Task` call whose `subagent_type` is in `review.agent_types`, unless every fast-tier job that the class needs concluded `success` on the exact head SHA. | `review-without-ci` |
 | M | Merge gate | `gh pr merge` (including `--auto`, which is always blocked), REST `PUT .../merge`, GraphQL `mergePullRequest` and `enablePullRequestAutoMerge`, unless all checks below pass. | `merge-without-ci` replaces checks 2 and 3 only |
 | P2 | Protected files | Edit, Write, MultiEdit and detected Bash writes to `protected_files`, to Claude Code settings files, to the plugin install folder `${CLAUDE_PLUGIN_ROOT}` and to the plugin data folder `${CLAUDE_PLUGIN_DATA}`. | `workflow-change` (repository files only) |
+| C | No nested Claude Code session | A Bash command that runs the `claude` CLI with a prompt, `-p`/`--print`, `--resume`/`-r`, `--continue`/`-c` or `--session-id`. A nested session could type `/ci-guard:approve` on the agent's behalf (section 10.5). A Bash command that runs the plugin's entrypoints directly is also denied (P2). | None |
 | MCP | GitHub through MCP | Deny by default. Every tool of a GitHub MCP server is denied unless its name is on the plugin's read allow list (`get_*`, `list_*`, `search_*`). A new write tool therefore stays closed. | None. Use `gh`. |
 
 Rule D replaces L2, so it uses the same default-deny model as the MCP gate. A missed form would be a direct write to the default branch. Rule D applies to guarded repositories only.
@@ -536,23 +544,26 @@ Why not a GitHub `APPROVED` review: "Pull request authors cannot approve their o
 
 The mechanism, all inside the plugin:
 
-1. Rewrite the reviewer call. `review-gate` (PreToolUse, `Agent|Task`) runs R1 first. When the call's `subagent_type` is in `review.agent_types` and R1 passes, the gate returns `updatedInput`. `updatedInput` "Replaces the entire input object" ([hooks](https://code.claude.com/docs/en/hooks)). The new input keeps `subagent_type` and `description`. It replaces `prompt` with a fixed plugin-authored prompt, and it sets the call to run in the foreground. The caller's prompt text is discarded, so the build model cannot tell the reviewer what to answer.
+1. Rewrite the reviewer call. `review-gate` (PreToolUse, `Agent|Task`) runs R1 first. When the call's `subagent_type` is in `review.agent_types` and R1 passes, the gate returns `updatedInput`. `updatedInput` "Replaces the entire input object" ([hooks](https://code.claude.com/docs/en/hooks)). The new input keeps `subagent_type` and `description`. It replaces `prompt` with a fixed plugin-authored prompt, and it sets `run_in_background: false`. The caller's prompt text is discarded, so the build model cannot tell the reviewer what to answer. The field must be set explicitly: without it, the verification saw the `Agent` call return at once with `status: "async_launched"` and no result text ([verification](../verification/claude-code-payloads.md), "Condition: an `Agent` call runs in the background by default"). PostToolUse `tool_input.prompt` shows the replaced prompt, so the recorder can check what the reviewer was asked (same source, T2).
 2. The fixed prompt names `owner/repo#N`, the live head SHA from the API, and a fresh random nonce (128 bits from the operating system's secure random source). When the PR has an earlier `CHANGES_REQUESTED` record, the prompt also carries those findings, so the reviewer checks whether the new head addresses them. An empty commit then gains nothing. The prompt tells the reviewer to review that head and to end its answer with exactly one line:
 
    `ci-guard-verdict: <APPROVED|CHANGES_REQUESTED> <nonce> <head sha>`
 
-3. The gate stores `{repo, pr, head_sha, nonce_sha256, pr_updated_at, tool_use_id, created_at}` as a pending review in `${CLAUDE_PLUGIN_DATA}/reviews/`.
-4. Record the verdict. `review-recorder` (PostToolUse, `Agent|Task`) finds the pending review by `tool_use_id`. It reads the subagent result from `tool_response`. Claude Code writes that payload, not the model. It writes a verdict record only when all of these hold:
+3. The gate stores `{repo, pr, head_sha, nonce_sha256, tool_use_id, created_at}` as a pending review in `${CLAUDE_PLUGIN_DATA}/reviews/`.
+4. Record the verdict. `review-recorder` (PostToolUse, `Agent|Task`) finds the pending review by `tool_use_id`. It reads the subagent result from `tool_response.content[].text`. Claude Code writes that payload, not the model. It writes a verdict record only when all of these hold:
+   - `tool_response.status` is `completed`. Any other status, such as `async_launched`, is no verdict, and the recorder does not wait for a later result.
+   - PostToolUse `tool_input.prompt` equals the prompt the gate wrote.
    - The last non-empty line of the result matches the verdict line exactly. Its nonce hashes to the stored hash, and its SHA equals the stored head SHA.
-   - The live PR head still equals the stored head SHA, and the PR's `updated_at` still equals the stored value.
+   - The live PR head SHA, read from the API, still equals the stored head SHA.
    - The pending review is unused and younger than `review.pending_timeout_minutes` (default 60).
 5. The nonce stops a planted verdict line. These controls apply:
    - A planting push changes the head. The plugin creates the nonce after the head is fixed, so the stored head SHA then fails the check.
-   - The PR body and comments can change without a new head. The foreground run is the main control for them: the parent model starts no new tool call while the reviewer runs. A tool call issued in parallel in the same message can still run. So the gate also stores the PR's `updated_at`, and the recorder writes nothing when it changed during the run. Build task T2 confirms that a new comment and a review comment update it.
+   - The PR body and comments can change without a new head. The model does not know the nonce, so it cannot write a matching line there. The foreground run also keeps the parent model from starting a new tool call while the reviewer runs.
    - The pending record stores only a SHA-256 hash of the nonce. The plaintext exists only in the rewritten prompt, so a parallel tool call cannot read it from `${CLAUDE_PLUGIN_DATA}`.
+   - The gate compares head SHAs, not the PR's `updated_at`. The verification saw an `updated_at` read stay stale for several seconds after a comment, and a `COMMENT` review without an inline comment did not change it ([verification](../verification/claude-code-payloads.md), "PR `updated_at`"). A head SHA change needs a push, which the plugin sees.
 6. Each pending review is single-use. A result without a valid verdict line writes nothing, and the reviewer must run again.
 7. One reviewer run per PR at a time. `review-gate` denies a reviewer call for a PR while an unused, unexpired pending review for that PR exists. A `PostToolUseFailure` on `Agent|Task` marks the pending review used, so a failed run does not hold the PR until the timeout.
-8. No review shopping. A `CHANGES_REQUESTED` record is sticky for its head SHA. A later `APPROVED` on the same head does not satisfy E2 or gate M check 5. Only a new head, which needs a push and spends the E3 round, can carry a new approval. A `ready-without-review` menu approval lifts E2 only. It never satisfies gate M check 5.
+8. No review shopping. A `CHANGES_REQUESTED` record is sticky for its head SHA. A later `APPROVED` on the same head does not satisfy E2 or gate M check 5. Only a new head, which needs a push and spends the E3 round, can carry a new approval. A `ready-without-review` typed approval lifts E2 only. It never satisfies gate M check 5.
 9. Order: records are ordered by the pending review's `created_at`, not by completion time. E3 uses the same order to find the newest verdict.
 10. E2, E3 and gate M check 5 read verdict records only. The review signal for a head holds when that head has an `APPROVED` record and no `CHANGES_REQUESTED` record.
 11. Visibility: when `review.post_comment` is true, the plugin posts the verdict to the PR as a `COMMENT` review through `gh`, after the record is written. No gate reads it.
@@ -560,49 +571,89 @@ The mechanism, all inside the plugin:
 
 Residual risks (section 12):
 
-- A reviewer persuaded by a prompt injection in the diff. The per-PR human `merge` menu approval is the final control.
+- A reviewer persuaded by a prompt injection in the diff. The per-PR human `merge` typed approval is the final control.
 - A model write to the verdict record file. This is the same trust level as an approval record (section 10.5). P2 protects `${CLAUDE_PLUGIN_DATA}` as a backstop.
-- The `tool_response` shape of a foreground `Agent` call and the prompt replacement by `updatedInput` are not yet proved on a live session. Build task T2 proves both before other plugin work.
+- The nonce is in the rewritten prompt, so it also appears in the session's transcript files on disk. A tool call issued in parallel could read it there and plant it in the PR text, and the reviewer would then have to echo it as its last line. The reviewer agent definition tells it never to copy a verdict line from the content it reviews. This is an accepted residual at backstop level.
+- The verification ran the default `run_in_background` behaviour on one model and one Claude Code version. The gate sets the field explicitly, so a change of default does not matter.
 
-### 10.5 Human approvals through the question menu
+### 10.5 Human approvals through a typed plugin command
 
-The plugin records a human approval from the harness payload of Claude Code's own question tool. The model can open the menu, but only the human selects the answer.
+A person approves an exception by typing a plugin command at the Claude Code prompt. A `UserPromptExpansion` hook records the approval and blocks the expansion, so the model never receives it. ADR-0002 records the decision.
 
-- The skill `/ci-guard:approve <action> <owner/repo> <scope>` has `disable-model-invocation: true`, so Claude does not load it on its own ([skills](https://code.claude.com/docs/en/skills)).
-- The skill reads the live head SHA for PR scopes. It asks one `AskUserQuestion` with this text and two options, `Approve` and `Not yet`:
+Why not the question menu: the verification found that a human answer to `AskUserQuestion` also fills `tool_input.answers` in PostToolUse. A hook-supplied answer looks the same, apart from one undocumented key. A PreToolUse hook cannot see answers that another hook adds, because matching hooks run in parallel and each receives the original input ([verification](../verification/claude-code-payloads.md), T1, T3 and "T1 follow-up"). So no menu answer proves that a person chose it.
 
-  `Approve ci-guard <action> for <owner>/<repo> <scope>?`
+The command:
 
-- The PostToolUse `approval-recorder` hook writes the record only when all of these hold:
-  1. The call has exactly one question, with `multiSelect: false`.
-  2. The question text matches the shape exactly, and the action is known.
-  3. The options are exactly the two fixed labels, `Approve` and `Not yet`, with the plugin's fixed descriptions. The model can call `AskUserQuestion` itself, so extra questions or misleading option text void the call.
-  4. The selected answer is `Approve`.
-  5. `tool_input.answers` is absent. A PreToolUse hook can answer `AskUserQuestion` by returning `updatedInput.answers`, and "Claude doesn't set this field" ([hooks](https://code.claude.com/docs/en/hooks)). A present field means that something other than the human answered. Build task T3 proves that the PostToolUse payload shows hook-supplied answers.
-  6. For a scope with a head SHA, the live PR head equals that SHA at record time.
-  7. The answer is not a timeout.
-- The record holds the repository, action, scope, `created_at`, `expires_at` (`approvals.expiry_hours`) and a `used` flag. It lives in `${CLAUDE_PLUGIN_DATA}/approvals/`.
+```
+/ci-guard:approve <action> <target>
+```
+
+- `<action>` is one name from the action table below.
+- `<target>` is the PR number for a PR action, or the run id, workflow file or branch that the table names. `remove-guard` takes `-`.
+- The person types no repository and no head SHA. The hook resolves the repository from the payload `cwd` with git, and the head SHA from the API.
+
+The skill `plugin/skills/approve/SKILL.md` has `disable-model-invocation: true`. The flag prevents "Claude from automatically loading this skill" ([skills](https://code.claude.com/docs/en/skills)). The skill body has no effect of its own.
+
+The recorder, `approval-recorder`, runs on `UserPromptExpansion` with matcher `ci-guard:approve`. `UserPromptExpansion` runs "when a user-typed command expands into a prompt, before it reaches Claude". Typing a command bypasses `PreToolUse`, and the Skill tool does not fire `UserPromptExpansion` ([hooks](https://code.claude.com/docs/en/hooks)). The recorder writes a record only when all of these hold:
+
+1. `expansion_type` is `slash_command`.
+2. `command_name` is `ci-guard:approve`.
+3. `command_source` is `plugin`.
+4. `command_args` has exactly two parts. The action is in the action table. The target has the form that the table names for that action.
+5. The payload `cwd` resolves to a guarded repository.
+6. For a PR action, the PR exists in that repository and is open. The hook reads its head SHA from the API.
+
+Whatever the result, the hook returns `{"decision": "block"}` with a reason, so the expansion never reaches the model. The reason names what the hook recorded, including the repository, the PR and the head SHA, or why it recorded nothing. The person therefore sees the exact head they approved.
+
+The record: `{action, repo, pr or target, head_sha, session_id, ts, nonce}`, with `expires_at` from `approvals.expiry_hours` and a `used` flag. `nonce` is a fresh random id for the record. It lives in `${CLAUDE_PLUGIN_DATA}/approvals/`, which P2 protects.
+
+A consuming gate accepts a record only when all of these hold:
+
+- Its action and target match the action the gate is about to allow.
+- Its `session_id` equals the `session_id` of the gate's own payload. An approval typed in one session cannot unlock an action in another. A nested session that the model starts therefore cannot approve for the agent's session (rule C).
+- For a PR action, its `head_sha` equals the live head SHA. A new push voids it.
+- It is unused and not expired.
+
+Other rules carried from the earlier version of this section:
+
 - Single-use records are reserved in PreToolUse, before the action runs. So `A && A` spends one record and the second action blocks. A failed action still spends the approval.
 - `workflow-change <branch>` is the one multi-use action. It ends at expiry, on merge of the branch's PR, or on branch delete. Every use is logged.
 - Every grant and every use is appended to `${CLAUDE_PLUGIN_DATA}/approvals.log`.
 
-| Action | Scope | Single use |
-|--------|-------|------------|
+| Action | Target | Single use |
+|--------|--------|------------|
 | `push-throwaway` | branch | yes |
 | `rerun` | run id | yes |
 | `dispatch` | workflow file | yes |
-| `push-over-budget` | `#<PR>` or branch | yes |
-| `push-extra-round` | `#<PR>` | yes |
-| `ready-without-review` | `#<PR>@<head sha>` | yes |
+| `push-over-budget` | PR number or branch | yes |
+| `push-extra-round` | PR number | yes |
+| `ready-without-review` | PR number | yes |
 | `create-non-draft` | branch | yes |
 | `workflow-change` | branch | no |
-| `policy-change` | `#<PR>@<head sha>` | yes |
-| `review-without-ci` | `#<PR>@<head sha>` | yes |
-| `merge-without-ci` | `#<PR>@<head sha>` | yes |
-| `merge` | `#<PR>@<head sha>` | yes |
-| `remove-guard` | the repository itself (scope `-`) | yes |
+| `policy-change` | PR number | yes |
+| `review-without-ci` | PR number | yes |
+| `merge-without-ci` | PR number | yes |
+| `merge` | PR number | yes |
+| `remove-guard` | `-` (the repository of `cwd`) | yes |
 
-Trust level: hooks and the model's tools run as one user on one disk. No file is out of the model's reach. So the record has the trust level of the human menu answer. The write guards (P2 on the state directory) are backstops. The `tool_response` shape of `AskUserQuestion` in a CLI PostToolUse payload is inferred from the [Agent SDK docs](https://code.claude.com/docs/en/agent-sdk/user-input). Build task T1 captures a live payload as the test fixture.
+The model's part:
+
+- A gate that denies an action names the exact command for the person to type, for example `/ci-guard:approve merge 42`.
+- The model may use `AskUserQuestion` only to ask the person to type that command. No answer to `AskUserQuestion` is an approval, and no hook reads one.
+- `skill-gate` denies the `Skill` tool for `ci-guard:approve`. The verification found that a user message that only mentions the command lets the model load the skill body through the `Skill` tool, despite `disable-model-invocation`. No `UserPromptExpansion` fired, so no record was written, but the deny keeps the skill body away from the model ([verification](../verification/claude-code-payloads.md), "Case 2").
+
+Paths that produce no record, with their evidence:
+
+| Path | Result | Evidence |
+|------|--------|----------|
+| A person types `/ci-guard:approve merge 1` | Record | A headless `-p` prompt fired the event with `expansion_type: "slash_command"`, `command_name: "ci-guard:approve"`, `command_args: "merge 1"`, `command_source: "plugin"`. The live typed case is build task T9. ([verification](../verification/claude-code-payloads.md), "Case 1") |
+| The model calls the `Skill` tool | No record. `skill-gate` denies it. | Claude Code refused the call in default, auto and `bypassPermissions` modes. After a mention it ran, and no event fired. (same source, "Case 2") |
+| A scheduled task or a `/loop` iteration with the command as its prompt | No record | No `UserPromptExpansion` fired for the firing. (same source, "Case 3") |
+| A background subagent reports the command | No record | No event fired. (same source, "Case 4") |
+| A message from another session that contains the command | No record | "a command in the message's text, such as `/compact`, arrives as plain text. Claude Code never executes it" ([cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)). Not tested live. (same source, "Case 5") |
+| A nested `claude` session that the model starts from Bash | No record for the agent's session | Rule C denies the command. The record of a fresh nested session carries another `session_id`. Build task T8 looks for a signal that rejects every non-interactive expansion. |
+
+Trust level: hooks and the model's tools run as one user on one disk. No file is out of the model's reach. So a record has the trust level of the typed command, and the write guards (P2 on the data folder) are backstops.
 
 No model-typeable override exists. No hook reads an environment variable, a flag or a file that the model writes as an exception.
 
@@ -653,7 +704,8 @@ No model-typeable override exists. No hook reads an environment variable, a flag
 | Agent deletes the config in a PR | Yes | P2 on the edit. Gate M check 4 needs `policy-change`. |
 | Agent edits the installed plugin (`hooks.json`, entrypoints) | Partly | P2 on `${CLAUDE_PLUGIN_ROOT}` (backstop). |
 | Build model tells the reviewer what to answer | Yes | `review-gate` replaces the whole prompt (section 10.4). |
-| Verdict line planted in the diff or PR text | Yes | The nonce is created after the head is fixed. A planting push changes the head. A PR text change moves `updated_at`. |
+| Verdict line planted in the diff or PR text | Mostly | The nonce is created after the head is fixed, and the model does not know it. A planting push changes the head SHA. A parallel tool call that reads the nonce from the transcript files on disk is an accepted residual (section 10.4). |
+| Reviewer call runs in the background and returns no result | Yes | The gate sets `run_in_background: false`. A status other than `completed` records nothing. |
 | Reviewer persuaded by a prompt injection in the diff | No | The per-PR human `merge` approval is the final control. |
 | Model writes a verdict record directly | Partly | P2 on `${CLAUDE_PLUGIN_DATA}` (backstop). Same level as approval records. |
 | Model edits the reviewer agent definition | Partly | P2 on the plugin root and `review.agent_definitions`, and gate M check 4 for the PR. |
@@ -663,9 +715,16 @@ No model-typeable override exists. No hook reads an environment variable, a flag
 | GitHub MCP tools | Yes, deny by default | MCP gate allows read tools only. A GitHub MCP server whose name does not contain `github` and is not in `mcp_github_servers` is not recognised. |
 | Model edits the config file or workflows in a PR | Partly | P2 needs `workflow-change`. Gate M check 4 needs `policy-change`. CI runs the PR's own rules, so CI alone cannot catch it. |
 | Model edits settings to disable the plugin | Partly | P2 backstop. Managed settings are not used. |
-| Model forges an approval record | Partly | P2 backstop on the state directory. Same trust level as the menu answer. |
-| A hook answers the approval menu | Yes | The recorder ignores a call with `tool_input.answers`. |
-| An SDK host answers the menu | No | The host program is then the approver. Out of scope. |
+| Model forges an approval record | Partly | P2 backstop on the data folder. Same trust level as the typed command. |
+| Model or a hook answers an `AskUserQuestion` menu | Yes | No answer to `AskUserQuestion` is an approval. Only the typed command records one (section 10.5). |
+| Model calls the `Skill` tool for `ci-guard:approve`, for example after a user message mentions the command | Yes | `skill-gate` denies it. The `Skill` tool fires no `UserPromptExpansion`, so it never records an approval. |
+| A scheduled task, a `/loop` iteration or a background subagent report carries the command | Yes | No `UserPromptExpansion` fires, so no record. The plugin never uses `UserPromptSubmit`, which fires for these sources. |
+| A message from another session carries the command | Yes, by documentation | Claude Code delivers it as plain text and never executes it. Not tested live. |
+| Model starts a nested `claude` session from Bash and types the command there | Partly | Rule C denies the command (backstop). A record from another session id unlocks nothing in the agent's session. Resuming the agent's own session id is the residual that rule C and build task T8 address. |
+| Model writes a script that runs `claude` | No | The hook sees only the command text. Session binding still applies to a fresh session. Accepted residual. |
+| Model persuades the person to type the command | No | The person makes the decision. The hook's block reason shows the repository, PR and head SHA that the record covers. |
+| A second installed plugin also named `ci-guard` | Partly | `command_source` is `plugin` for any plugin. P2 protects the settings files that install and enable plugins (backstop). |
+| An SDK host or a headless `-p` run types the command | Partly | A headless run fires the event. Session binding limits the record to that session. T8 looks for a signal that rejects non-interactive expansions. |
 | Model runs `gh run cancel` to get extra pushes | Yes | `cancelled` does not count as red for E3. |
 | Reviewer spawned with another agent type | No | R1 and the rewrite apply to `review.agent_types` only. Such a review writes no verdict record, so gate M still blocks. |
 | `--no-verify`, `HUSKY=0`, `core.hooksPath` | Yes for the agent | E5. A human can still skip. |
@@ -687,8 +746,9 @@ All tests run in this repository's CI, on every PR. Coverage of `src/core` and `
 | Plugin: hook entrypoints | `node:test`, JSON payloads on stdin | Each rule's block and allow cases, each exception record, fail-closed on error | Ported and new |
 | Plugin: command parser corpus | `node:test` | Wrappers, quotes, heredocs, nested shells, refspecs, and every shape from the findings in section 11 | Ported and new |
 | Plugin: guarded-repository state | `node:test` | First valid config records the repository. Missing or invalid config on a guarded repository blocks. `remove-guard` ends it. Settings-enabled repository without a config blocks. API error on an unknown repository denies. | New |
-| Plugin: approval recorder | `node:test` | A live-captured payload (T1), wrong text, extra question, changed option labels or descriptions, `multiSelect: true`, `Not yet`, timeout, `answers` present (T3), moved head, `A && A` | Ported and new |
-| Plugin: review gate and recorder | `node:test` | A live-captured `Agent` payload (T2). Prompt replaced and caller text absent. Earlier findings carried into the prompt. Pending record holds the nonce hash, not the nonce. Verdict line with the right nonce and SHA records. Wrong nonce, wrong SHA, line not last, moved head, changed PR `updated_at`, reused pending review, and a background call all record nothing. A second reviewer call for the same PR while one is pending is denied. A failed run frees the PR. `CHANGES_REQUESTED` then `APPROVED` on the same head: E2 and gate M still block. The same sequence across a new head: allowed. Two records ordered by `created_at`, with completion in the opposite order: the earlier-started record is older. | New |
+| Plugin: approval recorder and skill gate | `node:test` | The captured `UserPromptExpansion` payload ([verification](../verification/claude-code-payloads.md), `approve-skill/user-prompt-expansion-typed-headless.json`) records once and returns `decision: "block"`. No record for: another `command_name`, `command_source` other than `plugin`, `expansion_type` other than `slash_command`, an unknown action, a target of the wrong form, one or three arguments, an unguarded `cwd`, a closed or missing PR. The record holds the head SHA from the API, the payload `session_id` and a fresh nonce. A consuming gate rejects a record from another session, for another head, already used or expired. `A && A` spends one record. `skill-gate` denies `Skill` with `skill: "ci-guard:approve"` and allows other skills. An `AskUserQuestion` answer of `Approve` records nothing. | Ported and new |
+| Plugin: rule C | `node:test` | `claude -p ...`, `claude --print`, `claude "prompt"`, `claude --resume <id>`, `claude -c`, `claude --session-id <id>` and wrapper forms are denied. `claude --version` and `claude plugin list` pass. | New |
+| Plugin: review gate and recorder | `node:test` | A live-captured `Agent` payload (T2). Prompt replaced and caller text absent. Earlier findings carried into the prompt. Pending record holds the nonce hash, not the nonce. Verdict line with the right nonce and SHA records. The rewritten input sets `run_in_background: false`. Wrong nonce, wrong SHA, line not last, moved head SHA, a PostToolUse prompt that differs from the gate's prompt, reused pending review, and a `status` other than `completed` (the captured `async_launched` payload) all record nothing. The default `review.agent_types` matches `ci-guard:reviewer`. A second reviewer call for the same PR while one is pending is denied. A failed run frees the PR. `CHANGES_REQUESTED` then `APPROVED` on the same head: E2 and gate M still block. The same sequence across a new head: allowed. Two records ordered by `created_at`, with completion in the opposite order: the earlier-started record is older. | New |
 | Plugin: rule D, `gh` and API | `node:test` | Every `gh` subcommand in the allow table passes its own rules. `gh pr checkout`, `gh repo clone`, `gh run download` and `gh browse` pass. `gh repo sync`, `gh repo edit --default-branch`, an unknown subcommand, `gh pr edit --base` and `gh pr review --approve` are denied. Every REST and GraphQL form named in "Rule D" is denied, and each allow-list entry passes. Body flags without `-X` count as POST. Write calls with an unreadable body (stdin, unreadable file, variable-built GraphQL, unresolved node ID) are denied. Label changes outside `allowed_labels` are denied through `gh`, GraphQL and REST. | New |
 | Plugin: rule D, `git push` | `node:test` with throwaway local repositories | Every push form named in "Rule D" is denied, in every spelling of the default branch: `main`, `heads/main`, `refs/heads/main`. A bare push and a `HEAD` push while on the default branch or tracking it are denied. A bare push from a feature branch is denied with each of: `push.default=matching` (in repo config, by `-c`, and by `GIT_CONFIG_COUNT`/`KEY`/`VALUE`), a `remote.<name>.push` entry, `remote.<name>.mirror=true`, and a detached HEAD. Remote resolution through `pushurl`, `insteadOf` and `pushInsteadOf`. `--git-dir`, `--work-tree`, `--config-env` and the config environment variables deny. Config is read from the directory set by `cd` and by `-C`. Branch tracking through `branch.<name>.pushRemote`, `remote.pushDefault`, `branch.<name>.remote` and `branch.<name>.merge` resolves to the default branch and denies. A pattern refspec, `--prune`, `--branches` and a URL remote are denied. `git config` writes of the protected push keys are denied, and reads pass. | New |
 | Self-test workflow | GitHub Actions | This repository's CI calls `uses: ./actions/guard` on a fixture consumer workflow | New |
@@ -726,7 +786,11 @@ Bootstrap: the first consumer PR adds the config file. Its base has no config, s
 
 - No server-side merge block. A human web merge passes every check. Mitigation: the default branch runs every job.
 - Over the block line, CI skips the heavy tier and `ci-ok` stays green. A human can then merge in the web UI with the heavy tier skipped (accepted residual). For an agent, gate M still needs the heavy jobs, or a `merge-without-ci` approval.
-- The review signal depends on two Claude Code behaviours that are not yet proved live: prompt replacement by `updatedInput` and the `Agent` result in `tool_response` (T2). The human channel depends on the `AskUserQuestion` payload shape (T1, T3). If T1, T2 or T3 fails, the plugin build stops and the design returns to review. For example, if the UI path also fills `tool_input.answers`, recorder check 5 would reject every human approval.
+- The review signal depends on prompt replacement by `updatedInput` and on the `Agent` result in `tool_response`. The verification proved both for a foreground call (T2). The gate sets `run_in_background: false`, because the default ran in the background in the verification.
+- The human channel depends on `UserPromptExpansion` firing for a typed command and for nothing automated. A headless prompt, a model `Skill` call, a scheduled firing and a background report were tested. A person typing at a terminal (T9) and a cross-session message were not tested live. If T9 fails, the plugin build stops and the design returns to review.
+- A headless or nested session can fire `UserPromptExpansion`. Session binding and rule C limit it. T8 looks for a stronger signal.
+- The skill body can reach the model if `skill-gate` fails. The body has no effect of its own.
+- The earlier menu design failed because a human answer and a hook answer look the same in PostToolUse (T1, T3). ADR-0002 records the replacement.
 - A reviewer can be persuaded by a prompt injection in the diff. The per-PR human `merge` approval is the final control.
 - The usage figure is an estimate. CI sees one repository and keeps `ci_reserve_usd` for the others. L0 is the hard stop. The plugin sums `budget.repos`.
 - Doc conflict on 2,000 minutes versus $12 (section 6). The values match for Linux runners only.
@@ -745,22 +809,26 @@ No question is open.
 | Q3 | Does a budget block on a ready PR fail `ci-ok`? | No. Heavy jobs are skipped with a clear warning only. |
 | Q4 | Install managed settings? | No. |
 | Q5 | Ship a framework-specific adapter or hardening? | No. The hardening is plugin rule E5. |
-| Q6 | Dual approval with another framework's merge approval? | No. One plugin menu approval. |
+| Q6 | Dual approval with another framework's merge approval? | No. One plugin approval. |
+| Q7 | How does a person approve, now that a menu answer cannot be told from a hook answer (#10)? | By typing `/ci-guard:approve <action> <target>`, recorded by a `UserPromptExpansion` hook. `AskUserQuestion` may only ask the person to type it (section 10.5, ADR-0002). |
 
 ## 18. Build tasks found by this design
 
-Do T1, T2 and T3 first in the plugin build. The human channel and the review signal depend on them.
+T1, T2, T3 and T5 are done in #3 ([verification](../verification/claude-code-payloads.md)). Do T8 and T9 first in the rest of the plugin build. The human channel depends on them.
 
-- T1: capture a live `AskUserQuestion` PostToolUse payload and use it as the recorder fixture.
-- T2: capture a live PostToolUse payload of a foreground `Agent` call. Prove that `updatedInput` from a PreToolUse hook replaces the `Agent` prompt, and that the subagent result appears in `tool_response`. Confirm the `subagent_type` name of the plugin's own reviewer agent. Confirm that an issue comment and a review comment change the PR's `updated_at`.
-- T3: prove that a PostToolUse `AskUserQuestion` payload shows `tool_input.answers` when a PreToolUse hook supplied them.
+- T1 (done, #3): a live `AskUserQuestion` PostToolUse payload. Result: a human answer also fills `tool_input.answers`. The menu design is replaced (section 10.5).
+- T2 (done, #3): `updatedInput` replaces the `Agent` prompt, and a foreground result is in `tool_response.content`. The call must set `run_in_background: false`. The plugin reviewer is `ci-guard:reviewer`. `updated_at` changes after a comment but can read stale, so the design compares head SHAs.
+- T3 (done, #3): a PostToolUse payload shows hook-supplied `answers`. A PreToolUse hook does not see another hook's answers.
 - T4: prove with a live run that `GITHUB_TOKEN` with `actions: read` lists runs and jobs (with `filter=all`, `run_attempt`, `started_at`, `completed_at`, `labels`) on a private repository. Fallback if it fails: usage is `unknown` and every job runs.
-- T5: confirm that a Bash call with a non-zero exit reaches `PostToolUseFailure`. E3 does not depend on it.
+- T5 (done, #3): a Bash call with a non-zero exit fires `PostToolUseFailure`, not `PostToolUse`.
 - T6: confirm `actions/cache` save and restore from inside a JavaScript action with `@actions/cache`.
 - T7: name the JSON Schema validator, confirm `shell-quote` as the shell tokenizer, and check whether the hook `onFailure: "block"` field gives fail-closed behaviour.
+- T8: find a signal in the `UserPromptExpansion` payload or the hook environment that separates an interactive prompt from a headless `-p` run or an SDK host. If one exists, the recorder rejects every non-interactive expansion. If none exists, record that session binding and rule C are the controls.
+- T9: a person types `/ci-guard:approve merge <PR>` in an interactive terminal. Prove that the event fires with the same fields as the headless fixture, that the hook records once and that the expansion never reaches the model. This is case 1 of #3, pending a live run.
 
 ## 19. Verification limits
 
 - No code ran for this design. Every fact comes from the cited docs, the earlier implementation and its reviews.
-- Facts marked as inferred: the `actions: read` mapping (T4), the `AskUserQuestion` response shape (T1, T3), and the `Agent` result shape and prompt replacement (T2).
+- Facts marked as inferred: the `actions: read` mapping (T4), the typed case of `UserPromptExpansion` (T9), and the cross-session case, which rests on documentation only.
+- The #3 verification ran each case once, on one Claude Code version and one model.
 - The 2,000 minute figure conflicts with the current $12 statement in GitHub's docs. The effective date of the change is not verified.

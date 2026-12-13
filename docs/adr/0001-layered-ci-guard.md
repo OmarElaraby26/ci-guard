@@ -1,6 +1,6 @@
 # ADR-0001: Layered CI guard as GitHub actions plus a Claude Code plugin
 
-**Status**: Accepted
+**Status**: Accepted. Decision 7 is superseded by [ADR-0002](0002-typed-command-approvals.md).
 **Date**: 2026-12-12 (revised 2026-12-13)
 **Deciders**: Repository owner, Tech Lead (author), Solution Architect (reviewer)
 **Technical Area**: CI/CD, developer tooling
@@ -29,7 +29,7 @@ Option ids in this record use two-letter prefixes (PK, US, ME, RS, HA, PL). They
 4. Write one core library in JavaScript. The guard action and the plugin both use it. There is one class evaluator and one usage reader.
 5. Read usage from the Actions API: `GITHUB_TOKEN` with `actions: read` in CI, the user's `gh` login in the plugin. Round each job up to a whole minute and price it by runner class.
 6. Make the review signal a verdict record that the plugin writes itself. The plugin replaces the reviewer agent's prompt with a fixed prompt that names the PR, the live head SHA and a fresh nonce. A PostToolUse hook records the verdict only when the reviewer's last line repeats that nonce and SHA and the head has not moved. A `CHANGES_REQUESTED` verdict is sticky for its head, and one reviewer run per PR is open at a time. No GitHub `APPROVED` review, second account or GitHub App counts.
-7. Take every human approval through Claude Code's `AskUserQuestion` menu, recorded by a plugin PostToolUse hook. No environment variable, flag or file is an override.
+7. Superseded by ADR-0002. Originally: take every human approval through Claude Code's `AskUserQuestion` menu, recorded by a plugin PostToolUse hook. Now: a person types `/ci-guard:approve`, and a `UserPromptExpansion` hook records it. No environment variable, flag or file is an override.
 8. Block every agent write to the default branch with a default-deny rule. In a guarded repository, every `gh` write subcommand, non-GET REST call and GraphQL mutation is denied unless it is on a minimal allow list. A push is allowed only when the gate can list every destination ref from the effective git config and none is the default branch. The gate M merge is the one permitted write to the default branch. A guarded repository that loses its config fails closed until a human `remove-guard` approval.
 9. Ship no piece that depends on another agent framework. Close the earlier framework-hook implementation unmerged and move its generic logic and test cases into the plugin.
 
@@ -136,3 +136,4 @@ The threat is the build model on the same disk as every credential.
 | 2026-12-13 | Revised after second review: default-deny for GitHub writes (decision 8), sticky `CHANGES_REQUESTED` and one reviewer run per PR (RS5) | Tech Lead (Hisham) |
 | 2026-12-13 | Revised after third review: a push is allowed only when every destination is listed from the effective git config (decision 8) | Tech Lead (Hisham) |
 | 2026-12-13 | Accepted after Solution Architect and code review approval. Option ids renamed to avoid collisions, private references removed | Tech Lead (Hisham) |
+| 2026-12-13 | Decision 7 superseded by ADR-0002 after the payload verification in #3 (#10) | Tech Lead (Hisham) |
