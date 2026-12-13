@@ -29,13 +29,13 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 
 1. A person approves an exception by typing `/ci-guard:approve <action> <target>`. The plugin ships the skill `approve` with `disable-model-invocation: true` ([skills](https://code.claude.com/docs/en/skills)). Its body has no effect of its own.
 2. A `UserPromptExpansion` hook with matcher `ci-guard:approve` records the approval. It acts only when `expansion_type` is `slash_command`, `command_name` is `ci-guard:approve` and `command_source` is `plugin`.
-3. The hook validates both arguments, resolves the repository from the payload `cwd` with git and the head SHA from the API, and writes a single-use record `{action, repo, pr or target, head_sha, session_id, cc_pid, cc_start, ts, nonce, prompt_id, prompt}` to the protected data folder. `cc_pid` and `cc_start` are the PID and start time of the nearest Claude Code process in the hook's ancestry.
+3. The hook validates both arguments, resolves the repository from the payload `cwd` with git and the head SHA from the API, and writes a single-use record `{action, repo, pr or target, head_sha, session_id, cc_pid, cc_start, ts, nonce, prompt_id, prompt}` to the protected data folder. `cc_pid` and `cc_start` are the PID and start time of the process that spawned the hook command. The hook finds it by the proved spawn-chain shape, never by process name, so a nested session from a renamed binary or `node` cannot borrow the agent's pair.
 4. The hook always returns `decision: "block"`, so the expansion never reaches the model. The block reason shows what was recorded, including the head SHA.
-5. A consuming gate accepts a record only from the same `session_id` and the same Claude Code process (the same `cc_pid` and `cc_start`, computed from the gate's own ancestry), for the live head SHA, unused and unexpired. `session_id` alone is not enough: `--resume` and `--continue` reuse the original session ID unless `--fork-session` is given ([CLI reference](https://code.claude.com/docs/en/cli-reference)), and a headless run fires the event. If either side cannot read the process pair, it fails closed.
+5. A consuming gate accepts a record only from the same `session_id` and the same Claude Code process (the same `cc_pid` and `cc_start`, computed from the gate's own ancestry), for the live head SHA, unused and unexpired. `session_id` alone is not enough: `--resume` and `--continue` reuse the original session ID unless `--fork-session` is given ([CLI reference](https://code.claude.com/docs/en/cli-reference)), and a headless run fires the event. If either side cannot read the process pair, or finds a spawn chain of another shape, it fails closed. A subagent's gate runs in the parent's process, so a subagent can consume an approval typed in the parent session. This is intended.
 6. A PreToolUse deny on the `Skill` tool for `ci-guard:approve` keeps the skill body from the model. The verification found that a user message that only mentions the command lets the model load the skill despite the flag.
 7. No hook uses `UserPromptSubmit`.
 8. `AskUserQuestion` may only ask the person to type the command. No answer to it is an approval.
-9. A new Bash rule C denies running the `claude` CLI with a prompt, `--print`, `--resume`, `--continue` or `--session-id`. It reads command text, so it is a backstop only. Process binding (decision 5) is the control against a nested session.
+9. A new Bash rule C denies running the `claude` CLI with a prompt, `--print`, `--resume`, `--continue`, `--session-id` or `attach`, and the keystroke-injection commands `tmux send-keys`, `tmux paste-buffer`, `screen -X stuff`, `kitty @ send-text` and `wezterm cli send-text`. It reads command text, so it is a backstop only. Process binding (decision 5) is the control against a nested session. Keystroke injection is an accepted residual (Negative consequences).
 10. In the same amendment, the reviewer gate sets `run_in_background: false`, the default reviewer type is `ci-guard:reviewer`, and the review recorder compares head SHAs, not `updated_at`.
 
 ## Consequences
@@ -53,6 +53,7 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 - A headless `-p` run fired the event in the verification, and a resume reuses the agent's session ID. The design depends on process binding to reject such records. Build task T8 must prove the binding on Linux and macOS. If it fails, the build stops and the design returns to review.
 - No documented signal separates an interactive session from a print-mode one. Hooks run without a controlling terminal, and `tmux` or `script` defeat a terminal check. So the design does not rely on one.
 - A restart of Claude Code drops every unused approval, because the process pair changes.
+- Keystroke injection into the agent's own interactive process is a residual: `tmux send-keys` or `paste-buffer`, `screen -X stuff`, `kitty @ send-text`, `wezterm cli send-text`, `claude attach` to a background session, and Remote Control. Injected text is a typed command in the agent's own process, so process binding accepts it. This cannot be fully closed in software on a shared terminal. Rule C is a backstop. The block reason on the person's screen and `approvals.log` are detective controls. The owner's explicit acceptance of this residual is requested with the approval of this ADR.
 - A message from another session was not tested live. It rests on the statement that such a command "arrives as plain text. Claude Code never executes it" ([cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)).
 - `command_source` is `plugin` for every plugin. A second installed plugin with the same name would match. P2 protects the settings that install plugins, as a backstop.
 - The record file is on the same disk as the model. Its trust level is that of the typed command, with P2 as a backstop.
@@ -76,7 +77,7 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 ## Implementation
 
 - Build task T9 is done in #3: a person typed the command, the recorder wrote a record and blocked, and the model received nothing. A two-argument human run is optional.
-- Build task T8 first: prove on Linux and macOS that the hook ancestry reaches the Claude Code process, that the recorder and a PreToolUse gate in one session compute the same PID and start time, and that a `claude -p --resume <id>` run computes a different pair. If it fails, the build stops and the design returns to review.
+- Build task T8 first: prove on Linux and macOS the exact spawn-chain shape of a hook, that the recorder and a PreToolUse gate in one session compute the same PID and start time, and that a `claude -p --resume <id>` run, a nested session from a renamed binary and a nested session through `node` and the CLI entry file each compute a different pair. If it fails, the build stops and the design returns to review.
 - Then the recorder, process binding, `skill-gate`, rule C and the consuming-gate checks, with the tests in design section 13.
 
 ## References
@@ -91,3 +92,4 @@ Claude Code has an event that only a typed command fires. `UserPromptExpansion` 
 |------|--------|----|
 | 2026-12-13 | Proposed after the #3 verification. Approved in principle by the owner | Tech Lead (Hisham) |
 | 2026-12-13 | Revised after Solution Architect review: process binding added (decision 5), rule C reduced to a backstop, T9 marked done, TA6 and TA7 added | Tech Lead (Hisham) |
+| 2026-12-13 | Revised after second review: the process is identified structurally, not by name. Keystroke injection added as a residual, with rule C backstop denies | Tech Lead (Hisham) |
