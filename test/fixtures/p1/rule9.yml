@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.guard.outputs.jobs }}
+      required: ${{ steps.guard.outputs.required }}
+      budget_skipped: ${{ steps.guard.outputs.budget_skipped }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: guard
+        # Replace the SHA with a released commit of ci-guard.
+        uses: OmarElaraby26/ci-guard/actions/guard@0123456789abcdef0123456789abcdef01234567 # v0.1.0
+
+  lint:
+    needs: guard
+    if: contains(fromJSON(needs.guard.outputs.jobs), 'lint')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: npm ci && npm run lint
+
+  test:
+    needs: guard
+    if: contains(fromJSON(needs.guard.outputs.jobs), 'test')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { persist-credentials: false }
+      - run: npm ci && npm test
+
+  e2e:
+    needs: guard
+    if: contains(fromJSON(needs.guard.outputs.jobs), 'e2e')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { persist-credentials: false }
+      - run: npm ci && npm run test:e2e
+
+  ci-ok:
+    if: always()
+    needs: [guard, lint, test, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: OmarElaraby26/ci-guard/actions/summary@0123456789abcdef0123456789abcdef01234567 # v0.1.0
+        with:
+          needs: ${{ toJSON(needs) }}
+          required: ${{ needs.guard.outputs.required }}
+          budget-skipped: ${{ needs.guard.outputs.budget_skipped }}

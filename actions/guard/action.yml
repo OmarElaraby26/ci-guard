@@ -1,0 +1,38 @@
+name: ci-guard guard
+description: Validate the ci-guard config, classify the change, pick the jobs to run, check the CI usage budget and test the workflow policy (P1).
+author: OmarElaraby26
+inputs:
+  config:
+    description: Path of the config file, relative to `root`.
+    required: false
+    default: .github/ci-guard.json
+  root:
+    description: Directory that holds the config file and the `.github` folder. Use the default except for a self-test.
+    required: false
+    default: .
+  usage-read:
+    description: auto reads usage for pushes and ready pull requests only (design 7.4). always also reads it for drafts. Used by the self-test.
+    required: false
+    default: auto
+  token:
+    description: Token for the Actions API. The caller grants `actions - read`.
+    required: false
+    default: ${{ github.token }}
+outputs:
+  jobs:
+    description: JSON array of the job ids to run for this event.
+  required:
+    description: JSON array of the job ids that must conclude success for ci-ok to pass.
+  classes:
+    description: JSON array of the change classes.
+  budget_state:
+    description: ok, warn, block or unknown.
+  budget_skipped:
+    description: JSON array of heavy jobs the budget pre-check removed, or [].
+  usage_usd:
+    description: Estimated usage this period in US dollars, or empty when unknown.
+  usage_cache:
+    description: Result of the usage cache restore - hit, miss, error or disabled.
+runs:
+  using: node24
+  main: dist/index.cjs

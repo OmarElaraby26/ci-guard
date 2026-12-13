@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "workflow": { "file": ".github/workflows/ci.yml", "name": "CI", "guard_job": "guard", "summary_job": "ci-ok" },
+  "jobs": ["lint", "test", "e2e"],
+  "classes": [
+    {
+      "name": "docs-only",
+      "globs": ["**/*.md", "docs/**"],
+      "not_globs": ["docs/fixtures/**"],
+      "jobs": ["lint"]
+    }
+  ],
+  "default_class": { "name": "full", "jobs": ["lint", "test", "e2e"] },
+  "tiers": { "fast": ["lint", "test"], "heavy": ["e2e"] },
+  "max_timeout_minutes": 30,
+  "require_sha_pins": true,
+  "protected_files": [".github/workflows/**", ".github/actions/**", ".github/ci-guard.json"],
+  "budget": {
+    "amount_usd": 12,
+    "warn_pct": 80,
+    "block_pct": 90,
+    "period": "calendar-month-utc",
+    "repos": ["example-org/app"],
+    "ci_reserve_usd": 1.2
+  }
+}

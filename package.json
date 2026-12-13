@@ -1,0 +1,29 @@
+{
+  "name": "ci-guard",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Framework-independent CI usage guard: GitHub JavaScript actions and a Claude Code plugin",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test --experimental-test-coverage --test-coverage-include='src/core/**' --test-coverage-lines=80 'test/**/*.test.js'",
+    "test:fast": "node --test 'test/**/*.test.js'",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@actions/cache": "6.2.0",
+    "@actions/core": "3.0.1",
+    "ajv": "8.20.0",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "globals": "17.15.0"
+  }
+}

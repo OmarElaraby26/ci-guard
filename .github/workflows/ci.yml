@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test, lint, audit, dist check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm audit --audit-level=moderate
+      - name: dist matches a fresh build
+        run: |
+          npm run build
+          if [ -n "$(git status --porcelain -- actions)" ]; then
+            echo "::error::committed dist/ differs from a fresh build. Run npm run build and commit the result."
+            git status --porcelain -- actions
+            exit 1
+          fi
+
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint 1.7.12
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/al.tgz" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/al.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/al.tgz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+  selftest:
+    name: self-test of the actions
+    needs: [test, actionlint]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: T4, the workflow token lists runs and jobs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/prove-actions-api.mjs
+      - name: guard, first run (saves the usage cache entry)
+        id: g1
+        uses: ./actions/guard
+        with:
+          root: examples/consumer
+          usage-read: always
+      - name: guard, second run (restores it)
+        id: g2
+        uses: ./actions/guard
+        with:
+          root: examples/consumer
+          usage-read: always
+      - name: T6, the second run restored the cache entry the first run saved
+        env:
+          FIRST: ${{ steps.g1.outputs.usage_cache }}
+          SECOND: ${{ steps.g2.outputs.usage_cache }}
+          USAGE: ${{ steps.g2.outputs.usage_usd }}
+          JOBS: ${{ steps.g2.outputs.jobs }}
+        run: |
+          echo "first=$FIRST second=$SECOND usage_usd=$USAGE jobs=$JOBS"
+          test "$SECOND" = "hit"
+      - name: summary action, green case
+        uses: ./actions/summary
+        with:
+          needs: '{"guard":{"result":"success"},"lint":{"result":"success"}}'
+          required: '["lint"]'
+      - name: summary action, a skipped required job must fail
+        id: red
+        continue-on-error: true
+        uses: ./actions/summary
+        with:
+          needs: '{"guard":{"result":"success"},"lint":{"result":"skipped"}}'
+          required: '["lint"]'
+      - name: summary action failed as expected
+        env:
+          OUTCOME: ${{ steps.red.outcome }}
+        run: test "$OUTCOME" = "failure"
