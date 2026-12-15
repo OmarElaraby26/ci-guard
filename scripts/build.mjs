@@ -43,3 +43,10 @@ for (const name of ['guard', 'summary']) {
   });
   writeFileSync(`actions/${name}/dist/licenses.txt`, licenseText(result.metafile.inputs));
 }
+
+// The Claude Code plugin entrypoint. No third-party code is bundled.
+await build({
+  ...common,
+  entryPoints: ['src/plugin/main.js'],
+  outfile: 'plugin/dist/index.cjs',
+});

@@ -253,3 +253,21 @@ Not tested. The cross-session messaging documentation states: "a command in the 
 
 - One run per test. T1 ran once, with one human answer. Each two-hook configuration ran once. The approve-skill cases ran once each, headless or in tmux. Case 5 is not tested. Case 1 ran once with one person. The model was `claude-haiku-5-5`. The default `run_in_background` behaviour could depend on the version or the model.
 - The read lag was observed once.
+
+## T8 slice 1: spawn chain on Linux (ticket #5)
+
+Run on Claude Code 2.1.346, Linux, with a probe plugin named `ci-guard` whose hook command was `${CLAUDE_PLUGIN_ROOT}/hooks/chain.sh <mode>`. A headless run of `/ci-guard:approve ready 1` fired the `UserPromptExpansion` hook and, in the same run, a `PreToolUse` hook for a Bash call.
+
+Observed chain, identical for both events:
+
+```
+claude (pid P, start S)
+  /bin/sh -c ${CLAUDE_PLUGIN_ROOT}/hooks/chain.sh exp      <- the command string is not expanded in argv
+    bash chain.sh exp
+```
+
+- Fact 1: Claude Code spawns the hook through `sh -c` with the unexpanded command string. The spawner is the parent of that wrapper.
+- Fact 2: the recorder and a `PreToolUse` gate in one run saw the same spawner pid and start time.
+- `CLAUDE_PLUGIN_DATA` was set in the hook environment (`~/.claude/plugins/data/<plugin>-inline` for `--plugin-dir`).
+
+Facts 3 to 6 (resume, renamed binary, `node` entry file, subagent) were not run against a second live Claude Code session. They are covered with real processes in `test/plugin/procbind.test.js` (a fake agent, the real `run.sh`, a renamed copy of node reached through bash), which proves the structural rule, and with stubbed process tables. They stay open for a live check. macOS was not tested.

@@ -1,0 +1,140 @@
+/**
+ * Hook entrypoints: bash-gate, skill-gate, edit-gate, approval-recorder.
+ * Each takes the parsed payload and a `deps` object (real in main.js, stubs
+ * in tests) and returns the JSON the hook prints, or null to allow.
+ */
+import { parse } from './shell.js';
+import { analyze } from './rules.js';
+import { claim, writeRecord, ACTIONS } from './approvals.js';
+import { spawnerPair } from './procbind.js';
+
+export const APPROVE_NAME = 'ci-guard:approve';
+
+const preDeny = (reason) => ({
+  hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+});
+
+export function typeHint(need) {
+  return `/ci-guard:approve ${need.action} ${need.action === 'ready' ? need.pr : need.runId}`;
+}
+
+// ------------------------------------------------------------- bash-gate
+
+export async function bashGate(payload, deps) {
+  const command = payload?.tool_input?.command;
+  if (typeof command !== 'string') return null;
+  const dataDir = deps.dataDir;
+  if (dataDir && command.includes(dataDir)) {
+    return preDeny('ci-guard: Bash access to the plugin data folder is denied. Approvals come only from the typed command.');
+  }
+  const parsed = parse(command);
+  const ctx = deps.context(payload);
+  const { denies, needs } = await analyze(parsed.commands, ctx);
+  if (denies.length) return preDeny(denies.map((d) => d.reason).join(' '));
+  if (!needs.length) return null;
+
+  if (!dataDir) return preDeny('ci-guard: CLAUDE_PLUGIN_DATA is not set, so no approval can be checked. Failing closed.');
+  const pair = deps.pair();
+  if (!pair.ok) return preDeny(`ci-guard: cannot read this session's process identity (${pair.error}). Failing closed, so no approval counts.`);
+  for (const need of needs) {
+    try {
+      need.live = need.action === 'ready' ? (await deps.api(`repos/${need.repo}/pulls/${need.pr}`))?.head?.sha : (await deps.api(`repos/${need.repo}/actions/runs/${need.runId}`))?.head_sha;
+    } catch (e) {
+      return preDeny(`ci-guard: cannot read the live head of ${need.repo} (${e.message}). Failing closed.`);
+    }
+    if (!need.live) return preDeny(`ci-guard: cannot read the live head of ${need.repo}. Failing closed.`);
+  }
+  const res = claim(dataDir, needs, { sessionId: payload.session_id, pair, now: deps.now?.() });
+  if (res.ok) return null;
+  const m = res.missing;
+  return preDeny(
+    `ci-guard: ${m.action === 'ready' ? 'marking a PR ready for review' : 're-running a workflow run'} needs your approval for this exact target (${m.repo} ${m.action === 'ready' ? `PR #${m.pr}` : `run ${m.runId}`}, head ${String(m.live).slice(0, 7)}). Ask the person to type: ${typeHint(m)}`,
+  );
+}
+
+// ------------------------------------------------------------- skill-gate
+
+export function normalizeSkill(name) {
+  return String(name ?? '').trim().replace(/^\/+/, '').toLowerCase();
+}
+
+export function skillGate(payload) {
+  const n = normalizeSkill(payload?.tool_input?.skill);
+  if (n === APPROVE_NAME || n === 'approve') {
+    return preDeny('ci-guard: /ci-guard:approve runs only when a person types it. The model cannot call it.');
+  }
+  return null;
+}
+
+// ------------------------------------------------------------- edit-gate
+
+export function editGate(payload, deps) {
+  const p = payload?.tool_input?.file_path ?? payload?.tool_input?.notebook_path;
+  if (typeof p !== 'string') return null;
+  for (const dir of [deps.dataDir, deps.pluginRoot]) {
+    if (dir && (p === dir || p.startsWith(`${dir.replace(/\/$/, '')}/`))) {
+      return preDeny('ci-guard: the plugin folder and its data folder are protected from edits.');
+    }
+  }
+  return null;
+}
+
+// ------------------------------------------------------------- recorder
+
+const block = (reason) => ({ decision: 'block', reason });
+
+export async function approvalRecorder(payload, deps) {
+  if (payload?.expansion_type !== 'slash_command' || payload?.command_name !== APPROVE_NAME || payload?.command_source !== 'plugin') {
+    return null; // not ours: let it through untouched
+  }
+  const usage = 'Type `/ci-guard:approve ready <PR number>` or `/ci-guard:approve rerun <run id>`.';
+  const parts = String(payload.command_args ?? '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length !== 2) return block(`ci-guard recorded nothing: expected exactly two arguments. ${usage}`);
+  const [action, target] = parts;
+  if (!ACTIONS.has(action)) return block(`ci-guard recorded nothing: unknown action "${action}". ${usage}`);
+  if (!/^[1-9]\d{0,9}$/.test(target)) return block(`ci-guard recorded nothing: "${target}" is not a number. ${usage}`);
+  if (!deps.dataDir) return block('ci-guard recorded nothing: CLAUDE_PLUGIN_DATA is not set.');
+  const pair = deps.pair();
+  if (!pair.ok) return block(`ci-guard recorded nothing: cannot read this session's process identity (${pair.error}).`);
+  const repo = deps.repoFromCwd(payload.cwd);
+  if (!repo) return block('ci-guard recorded nothing: cannot tell the GitHub repository of the current folder.');
+
+  let head;
+  let what;
+  try {
+    if (action === 'ready') {
+      const pr = await deps.api(`repos/${repo}/pulls/${target}`);
+      if (!pr || pr.state !== 'open') return block(`ci-guard recorded nothing: ${repo} PR #${target} is not open.`);
+      if (!pr.draft) return block(`ci-guard recorded nothing: ${repo} PR #${target} is already ready for review.`);
+      head = pr.head?.sha;
+      what = `mark ${repo} PR #${target} ready for review`;
+    } else {
+      const run = await deps.api(`repos/${repo}/actions/runs/${target}`);
+      head = run?.head_sha;
+      what = `re-run ${repo} run ${target}`;
+    }
+  } catch (e) {
+    return block(`ci-guard recorded nothing: GitHub could not be read (${e.message}).`);
+  }
+  if (!/^[0-9a-f]{40}$/.test(head ?? '')) return block('ci-guard recorded nothing: GitHub returned no head commit for that target.');
+
+  const rec = writeRecord(
+    deps.dataDir,
+    {
+      action,
+      repo,
+      target,
+      ...(action === 'ready' ? { pr: target } : { run_id: target }),
+      head_sha: head,
+      session_id: payload.session_id,
+      cc_pid: pair.pid,
+      cc_start: pair.start,
+      prompt_id: payload.prompt_id,
+      prompt: payload.prompt,
+    },
+    { now: deps.now?.() },
+  );
+  return block(`ci-guard approved once: ${what} at head ${head}. Valid until ${rec.expires_at}, for this session only. The model was not shown this command.`);
+}
+
+export { spawnerPair };

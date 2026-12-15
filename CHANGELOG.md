@@ -2,6 +2,12 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Claude Code plugin, slice 1 (#5): draft-only PRs, a typed `/ci-guard:approve ready|rerun` approval bound to session, process and head SHA, default-deny of unlisted GitHub API writes, and a backstop against nested sessions and keystroke injection. Approvals work on Linux only; macOS fails closed.
+
 ## [0.1.1] - 2026-12-13
 
 ### Fixed
