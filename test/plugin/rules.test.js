@@ -126,11 +126,10 @@ test('D: unlisted gh api writes are denied, reads and allow-listed writes pass',
     'gh api -X DELETE repos/o/r/git/refs/heads/x',
     'gh api -X POST repos/o/r/dispatches -f event_type=x',
     'gh api -X POST repos/o/r/actions/workflows/ci.yml/dispatches -f ref=main',
-    'gh api -X POST repos/o/r/issues/1/labels -f labels[]=x',
     'gh api repos/o/r/issues -f title=t',
     'gh api repos/o/r/pulls/42/comments --input -',
     'gh api -XPOST repos/o/r/merges',
-    'gh api --method delete repos/o/r/issues/1/labels/x',
+    'gh api --method delete repos/o/r/issues/1/assignees/x',
     'gh api -X POST $ENDPOINT',
     'gh api -X $M repos/o/r/merges',
     'gh api -X PUT user/starred/o/r',
@@ -241,4 +240,80 @@ test('cd changes the directory used to resolve the repository', async () => {
   const ctx = { ...stubCtx(), repoFromCwd: (d) => (seen.push(d), 'o/r') };
   await analyze(parse('cd /elsewhere && gh pr ready 42').commands, ctx);
   assert.deepEqual(seen, ['/elsewhere']);
+});
+
+test('D: editing the title or body of a PR or an issue is allowed, any other key is denied', async () => {
+  const files = { 'b.md': 'text', 'both.json': '{"title":"t","body":"b"}', 'state.json': '{"state":"closed"}', 'mixed.json': '{"body":"b","base":"x"}' };
+  for (const c of [
+    'gh api -X PATCH repos/o/r/pulls/42 -F body=@b.md',
+    'gh api -X PATCH repos/o/r/pulls/42 -f title=t',
+    'gh api --method PATCH repos/o/r/pulls/42 -f title=t -F body=@b.md',
+    'gh api -X PATCH repos/o/r/issues/7 -F body=@b.md',
+    'gh api -X PATCH repos/o/r/issues/7 -f title=t -f body=b',
+    'gh api -X PATCH repos/o/r/pulls/42 --input both.json',
+  ]) await allowed(c, { files });
+  for (const c of [
+    'gh api -X PATCH repos/o/r/pulls/42 -f state=closed',
+    'gh api -X PATCH repos/o/r/pulls/42 -f base=main',
+    'gh api -X PATCH repos/o/r/pulls/42 -F body=@b.md -f base=main',
+    'gh api -X PATCH repos/o/r/pulls/42 -F draft=false',
+    'gh api -X PATCH repos/o/r/issues/7 -f state=closed',
+    'gh api -X PATCH repos/o/r/issues/7 -f assignees[]=x',
+    'gh api -X PATCH repos/o/r/pulls/42 --input state.json',
+    'gh api -X PATCH repos/o/r/pulls/42 --input mixed.json',
+    'gh api -X PATCH repos/o/r/pulls/42 --input -',
+    'gh api -X PATCH repos/o/r/pulls/42 -f title=$T',
+    'gh api -X PATCH repos/o/r/pulls/42',
+    'gh api -X PATCH repos/o/r -f body=b',
+    'gh api -X PATCH repos/o/r/pulls/42/comments/9 -f body=b',
+  ]) await denied(c, 'D-api', { files });
+});
+
+test('D: label add and remove are allowed', async () => {
+  await allowed('gh api -X POST repos/o/r/issues/1/labels -f labels[]=x');
+  await allowed('gh api repos/o/r/issues/1/labels -f labels[]=x -f labels[]=y');
+  await allowed('gh api -X DELETE repos/o/r/issues/1/labels/bug');
+  await denied('gh api -X DELETE repos/o/r/labels/bug', 'D-api');
+  await denied('gh api -X PUT repos/o/r/issues/1/labels -f labels[]=x', 'D-api');
+});
+
+test('E5: updating the branch of a draft PR passes, of a ready PR needs a typed approval', async () => {
+  const want = (pr) => [{ action: 'update', repo: 'o/r', pr }];
+  for (const c of ['gh api -X PUT repos/o/r/pulls/43/update-branch', 'gh api repos/o/r/pulls/43/update-branch -X PUT -f expected_head_sha=abc', 'gh pr update-branch 43', 'gh pr update-branch 43 --rebase', 'gh pr update-branch 43 -R o/r']) {
+    const r = await run(c);
+    assert.deepEqual(r.codes, [], c);
+    assert.deepEqual(r.needs, want('43'), c);
+  }
+  for (const c of ['gh api -X PUT repos/o/r/pulls/42/update-branch', 'gh pr update-branch 42', 'gh pr update-branch feature-branch']) await allowed(c);
+  await denied('gh pr update-branch', 'E5-update');
+  await denied('gh pr update-branch $N', 'E5-update');
+  await denied('gh api -X PUT repos/o/r/pulls/999/update-branch', 'E5-update'); // PR state unreadable: fail closed
+  await denied('gh api -X POST repos/o/r/pulls/43/update-branch', 'D-api');
+});
+
+test('everyday gh subcommands stay allowed', async () => {
+  const ctx = stubCtx();
+  for (const c of [
+    'gh pr merge 42 --squash',
+    'gh pr merge 42 --auto --squash',
+    'gh pr review 42 --approve',
+    'gh pr review 42 --comment -b ok',
+    'gh pr comment 42 -b hi',
+    'gh pr edit 42 --title x --body y',
+    'gh pr close 42',
+    'gh pr checkout 42',
+    'gh issue create --title t --body b',
+    'gh issue comment 7 -b hi',
+    'gh issue close 7',
+    'gh issue edit 7 --title t',
+    'gh release create v1 --notes n',
+    'gh label create bug --color ff0000',
+    'gh repo clone o/r',
+    'gh run cancel 900',
+    'gh workflow run ci.yml',
+    'gh api repos/o/r/issues/7',
+  ]) {
+    const r = await analyze(parse(c).commands, ctx);
+    assert.deepEqual(r, { denies: [], needs: [] }, c);
+  }
 });

@@ -637,6 +637,7 @@ async function ghCommand(cmd, ctx, out) {
   }
   if (group === "pr" && verb === "create") return prCreate(args, dyn, cmd, ctx, out);
   if (group === "pr" && verb === "ready") return prReady(args, dyn, cmd, ctx, out);
+  if (group === "pr" && verb === "update-branch") return prUpdateBranch(args, dyn, cmd, ctx, out);
   if (group === "run" && verb === "rerun") return runRerun(args, dyn, cmd, ctx, out);
   if (group === "api") return ghApiCall(args, dyn, cmd, ctx, out);
 }
@@ -658,15 +659,12 @@ function prCreate(args, dyn, cmd, ctx, out) {
   });
   if (!draft) out.denies.push(deny("E1", "ci-guard: a pull request must open as a draft. Add --draft."));
 }
-async function prReady(args, dyn, cmd, ctx, out) {
-  const { pos, flags } = splitArgs(args.slice(2), dyn.slice(2), REPO_VALUE);
-  if (hasFlag(flags, "--undo")) return;
-  const repo0 = repoFrom(flags, cmd, ctx);
-  let repo = repo0;
+async function resolvePr(pos, flags, cmd, ctx, out, code, what) {
+  let repo = repoFrom(flags, cmd, ctx);
   let spec = pos[0];
   if (spec?.dyn) {
-    out.denies.push(deny("E2", "ci-guard: cannot read the PR argument of `gh pr ready`. Give a PR number."));
-    return;
+    out.denies.push(deny(code, `ci-guard: cannot read the PR argument of \`${what}\`. Give a PR number.`));
+    return null;
   }
   const url = spec && /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(spec.v);
   if (url) {
@@ -674,15 +672,39 @@ async function prReady(args, dyn, cmd, ctx, out) {
     spec = { v: url[2] };
   }
   if (!repo || !REPO_RE.test(repo)) {
-    out.denies.push(deny("E2", "ci-guard: cannot tell which repository `gh pr ready` targets. Pass -R owner/repo."));
-    return;
+    out.denies.push(deny(code, `ci-guard: cannot tell which repository \`${what}\` targets. Pass -R owner/repo.`));
+    return null;
   }
   const pr = await ctx.prNumber(repo, spec?.v, ctx.cwd);
   if (!pr) {
-    out.denies.push(deny("E2", "ci-guard: cannot resolve the PR for `gh pr ready`. Give a PR number."));
+    out.denies.push(deny(code, `ci-guard: cannot resolve the PR for \`${what}\`. Give a PR number.`));
+    return null;
+  }
+  return { repo, pr: String(pr) };
+}
+async function prReady(args, dyn, cmd, ctx, out) {
+  const { pos, flags } = splitArgs(args.slice(2), dyn.slice(2), REPO_VALUE);
+  if (hasFlag(flags, "--undo")) return;
+  const t = await resolvePr(pos, flags, cmd, ctx, out, "E2", "gh pr ready");
+  if (t) out.needs.push({ action: "ready", repo: t.repo, pr: t.pr });
+}
+async function updateBranchNeed(repo, pr, ctx, out) {
+  let info;
+  try {
+    info = await ctx.api(`repos/${repo}/pulls/${pr}`);
+  } catch {
+    info = null;
+  }
+  if (!info || typeof info.draft !== "boolean") {
+    out.denies.push(deny("E5-update", `ci-guard: cannot read whether ${repo} PR #${pr} is a draft, so the branch update is denied. Failing closed.`));
     return;
   }
-  out.needs.push({ action: "ready", repo, pr: String(pr) });
+  if (!info.draft) out.needs.push({ action: "update", repo, pr: String(pr) });
+}
+async function prUpdateBranch(args, dyn, cmd, ctx, out) {
+  const { pos, flags } = splitArgs(args.slice(2), dyn.slice(2), REPO_VALUE);
+  const t = await resolvePr(pos, flags, cmd, ctx, out, "E5-update", "gh pr update-branch");
+  if (t) await updateBranchNeed(t.repo, t.pr, ctx, out);
 }
 async function runRerun(args, dyn, cmd, ctx, out) {
   const { pos, flags } = splitArgs(args.slice(2), dyn.slice(2), RERUN_VALUE);
@@ -778,10 +800,29 @@ async function ghApiCall(args, dyn, cmd, ctx, out) {
     out.needs.push({ action: "rerun", repo, runId: String(j.run_id) });
     return;
   }
+  if (method === "PATCH" && /^(pulls|issues)\/\d+$/.test(rest)) {
+    const keys = await bodyKeys(fields, input, ctx);
+    if (keys && keys.length > 0 && keys.every((k) => k === "title" || k === "body")) return;
+    return allowDeny("only title and body may change");
+  }
+  if (method === "POST" && /^issues\/\d+\/labels$/.test(rest)) return;
+  if (method === "DELETE" && /^issues\/\d+\/labels\/[^/]+$/.test(rest)) return;
+  if (method === "PUT" && (g = /^pulls\/(\d+)\/update-branch$/.exec(rest))) {
+    await updateBranchNeed(repo, g[1], ctx, out);
+    return;
+  }
   if (method === "POST" && /^(issues|pulls)\/\d+\/comments$/.test(rest)) return;
   if (method === "POST" && /^pulls\/\d+\/comments\/\d+\/replies$/.test(rest)) return;
   if (method === "POST" && /^actions\/runs\/\d+\/cancel$/.test(rest)) return;
   allowDeny("slice 1 allow list");
+}
+async function bodyKeys(fields, input, ctx) {
+  if (input) {
+    const b = await restBody([], input, ctx);
+    return b ? Object.keys(b) : null;
+  }
+  for (const f of fields) if (f.dyn) return null;
+  return fields.map((f) => f.key);
 }
 async function restBody(fields, input, ctx) {
   if (input) {
@@ -863,7 +904,7 @@ async function graphqlCall(fields, input, ctx, out) {
 var import_node_fs = require("node:fs");
 var import_node_crypto = require("node:crypto");
 var import_node_path = require("node:path");
-var ACTIONS = /* @__PURE__ */ new Set(["ready", "rerun"]);
+var ACTIONS = /* @__PURE__ */ new Set(["ready", "rerun", "update"]);
 var DEFAULT_TTL_SECONDS = 3600;
 var STR = (v) => typeof v === "string" && v.length > 0;
 function approvalsDir(dataDir) {
@@ -930,7 +971,7 @@ function claim(dataDir, needs, { sessionId, pair, now = Date.now(), uid = proces
   }
   const chosen = [];
   for (const need of needs) {
-    const target = need.action === "ready" ? need.pr : need.runId;
+    const target = need.action === "rerun" ? need.runId : need.pr;
     const live = need.live;
     const hit = records.find(
       ({ file, rec }) => !chosen.some((c) => c.file === file) && rec.action === need.action && rec.repo.toLowerCase() === need.repo.toLowerCase() && rec.target === target && rec.head_sha === live && rec.session_id === sessionId && rec.cc_pid === pair.pid && rec.cc_start === pair.start && Date.parse(rec.expires_at) > now
@@ -998,7 +1039,7 @@ var preDeny = (reason) => ({
   hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason }
 });
 function typeHint(need) {
-  return `/ci-guard:approve ${need.action} ${need.action === "ready" ? need.pr : need.runId}`;
+  return `/ci-guard:approve ${need.action} ${need.action === "rerun" ? need.runId : need.pr}`;
 }
 async function bashGate(payload, deps) {
   const command = payload?.tool_input?.command;
@@ -1017,7 +1058,7 @@ async function bashGate(payload, deps) {
   if (!pair.ok) return preDeny(`ci-guard: cannot read this session's process identity (${pair.error}). Failing closed, so no approval counts.`);
   for (const need of needs) {
     try {
-      need.live = need.action === "ready" ? (await deps.api(`repos/${need.repo}/pulls/${need.pr}`))?.head?.sha : (await deps.api(`repos/${need.repo}/actions/runs/${need.runId}`))?.head_sha;
+      need.live = need.action === "rerun" ? (await deps.api(`repos/${need.repo}/actions/runs/${need.runId}`))?.head_sha : (await deps.api(`repos/${need.repo}/pulls/${need.pr}`))?.head?.sha;
     } catch (e) {
       return preDeny(`ci-guard: cannot read the live head of ${need.repo} (${e.message}). Failing closed.`);
     }
@@ -1027,7 +1068,7 @@ async function bashGate(payload, deps) {
   if (res.ok) return null;
   const m = res.missing;
   return preDeny(
-    `ci-guard: ${m.action === "ready" ? "marking a PR ready for review" : "re-running a workflow run"} needs your approval for this exact target (${m.repo} ${m.action === "ready" ? `PR #${m.pr}` : `run ${m.runId}`}, head ${String(m.live).slice(0, 7)}). Ask the person to type: ${typeHint(m)}`
+    `ci-guard: ${{ ready: "marking a PR ready for review", update: "updating the branch of a ready PR (it starts a full run)", rerun: "re-running a workflow run" }[m.action]} needs your approval for this exact target (${m.repo} ${m.action === "rerun" ? `run ${m.runId}` : `PR #${m.pr}`}, head ${String(m.live).slice(0, 7)}). Ask the person to type: ${typeHint(m)}`
   );
 }
 function normalizeSkill(name) {
@@ -1055,7 +1096,7 @@ async function approvalRecorder(payload, deps) {
   if (payload?.expansion_type !== "slash_command" || payload?.command_name !== APPROVE_NAME || payload?.command_source !== "plugin") {
     return null;
   }
-  const usage = "Type `/ci-guard:approve ready <PR number>` or `/ci-guard:approve rerun <run id>`.";
+  const usage = "Type `/ci-guard:approve ready <PR number>`, `/ci-guard:approve update <PR number>` or `/ci-guard:approve rerun <run id>`.";
   const parts = String(payload.command_args ?? "").trim().split(/\s+/).filter(Boolean);
   if (parts.length !== 2) return block(`ci-guard recorded nothing: expected exactly two arguments. ${usage}`);
   const [action, target] = parts;
@@ -1069,12 +1110,13 @@ async function approvalRecorder(payload, deps) {
   let head;
   let what;
   try {
-    if (action === "ready") {
+    if (action === "ready" || action === "update") {
       const pr = await deps.api(`repos/${repo}/pulls/${target}`);
       if (!pr || pr.state !== "open") return block(`ci-guard recorded nothing: ${repo} PR #${target} is not open.`);
-      if (!pr.draft) return block(`ci-guard recorded nothing: ${repo} PR #${target} is already ready for review.`);
+      if (action === "ready" && !pr.draft) return block(`ci-guard recorded nothing: ${repo} PR #${target} is already ready for review.`);
+      if (action === "update" && pr.draft) return block(`ci-guard recorded nothing: ${repo} PR #${target} is a draft, and a branch update needs no approval.`);
       head = pr.head?.sha;
-      what = `mark ${repo} PR #${target} ready for review`;
+      what = action === "ready" ? `mark ${repo} PR #${target} ready for review` : `update the branch of ${repo} PR #${target} (starts a full run)`;
     } else {
       const run2 = await deps.api(`repos/${repo}/actions/runs/${target}`);
       head = run2?.head_sha;
@@ -1090,7 +1132,7 @@ async function approvalRecorder(payload, deps) {
       action,
       repo,
       target,
-      ...action === "ready" ? { pr: target } : { run_id: target },
+      ...action === "rerun" ? { run_id: target } : { pr: target },
       head_sha: head,
       session_id: payload.session_id,
       cc_pid: pair.pid,

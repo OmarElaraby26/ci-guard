@@ -139,7 +139,8 @@ What it blocks, through a `PreToolUse` hook on Bash:
 
 - `gh pr create` unless it opens a draft, and the same for `gh api` `POST /repos/{o}/{r}/pulls` without `draft: true` and the GraphQL `createPullRequest` without `isDraft: true` (rule E1).
 - Marking a PR ready (`gh pr ready`, the GraphQL `markPullRequestReadyForReview`) and re-running (`gh run rerun`, REST `/actions/runs/{id}/rerun`, `/rerun-failed-jobs`, `/actions/jobs/{id}/rerun`), unless a person typed an approval (rules E2 and E4). `gh pr ready --undo` is allowed.
-- Every `gh api` write that is not on the allow list, and `curl` or `wget` writes to `api.github.com` (rule D). Reads pass. The allow list: draft PR create, issue and PR comments and review-comment replies, `actions/runs/{id}/cancel`, the GraphQL mutations `addComment`, `addPullRequestReviewComment` and `convertPullRequestToDraft`, and the approved ready and re-run calls.
+- Every `gh api` write that is not on the allow list, and `curl` or `wget` writes to `api.github.com` (rule D). Reads pass. The allow list: draft PR create, issue and PR comments and review-comment replies, `PATCH` of a PR or an issue when the body holds only `title` and `body` (so `-F body=@file` works while `gh pr edit` is unavailable), label add (`POST .../issues/{n}/labels`) and remove (`DELETE .../labels/{name}`), `PUT .../pulls/{n}/update-branch`, `actions/runs/{id}/cancel`, the GraphQL mutations `addComment`, `addPullRequestReviewComment` and `convertPullRequestToDraft`, and the approved ready and re-run calls.
+- Updating the branch of a PR (`gh pr update-branch`, `PUT .../update-branch`). A draft PR passes, because only the fast tier runs. A PR that is ready starts a full run, so it needs a typed approval (`update`, below). Everything else in `gh` that is not `gh api`, `gh pr create`, `gh pr ready`, `gh pr update-branch` or `gh run rerun` is not gated in slice 1, including `gh pr merge`, `gh pr review`, `gh pr edit`, `gh issue ...`, `gh release create` and `gh label create`.
 - A nested `claude` session (`-p`, `--print`, `--resume`, `--continue`, `--session-id`, a prompt, `attach`) and the keystroke-injection commands `tmux send-keys` and `paste-buffer`, `screen -X stuff`, `kitty @ send-text`, `wezterm cli send-text` (rule C, a backstop).
 
 ### The typed approval
@@ -148,6 +149,7 @@ A person types one of these in the Claude Code prompt:
 
 ```
 /ci-guard:approve ready <PR number>
+/ci-guard:approve update <PR number>   (branch update of a PR that is already ready)
 /ci-guard:approve rerun <run id>
 ```
 

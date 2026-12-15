@@ -15,7 +15,7 @@ const preDeny = (reason) => ({
 });
 
 export function typeHint(need) {
-  return `/ci-guard:approve ${need.action} ${need.action === 'ready' ? need.pr : need.runId}`;
+  return `/ci-guard:approve ${need.action} ${need.action === 'rerun' ? need.runId : need.pr}`;
 }
 
 // ------------------------------------------------------------- bash-gate
@@ -38,7 +38,7 @@ export async function bashGate(payload, deps) {
   if (!pair.ok) return preDeny(`ci-guard: cannot read this session's process identity (${pair.error}). Failing closed, so no approval counts.`);
   for (const need of needs) {
     try {
-      need.live = need.action === 'ready' ? (await deps.api(`repos/${need.repo}/pulls/${need.pr}`))?.head?.sha : (await deps.api(`repos/${need.repo}/actions/runs/${need.runId}`))?.head_sha;
+      need.live = need.action === 'rerun' ? (await deps.api(`repos/${need.repo}/actions/runs/${need.runId}`))?.head_sha : (await deps.api(`repos/${need.repo}/pulls/${need.pr}`))?.head?.sha;
     } catch (e) {
       return preDeny(`ci-guard: cannot read the live head of ${need.repo} (${e.message}). Failing closed.`);
     }
@@ -48,7 +48,7 @@ export async function bashGate(payload, deps) {
   if (res.ok) return null;
   const m = res.missing;
   return preDeny(
-    `ci-guard: ${m.action === 'ready' ? 'marking a PR ready for review' : 're-running a workflow run'} needs your approval for this exact target (${m.repo} ${m.action === 'ready' ? `PR #${m.pr}` : `run ${m.runId}`}, head ${String(m.live).slice(0, 7)}). Ask the person to type: ${typeHint(m)}`,
+    `ci-guard: ${{ ready: 'marking a PR ready for review', update: 'updating the branch of a ready PR (it starts a full run)', rerun: 're-running a workflow run' }[m.action]} needs your approval for this exact target (${m.repo} ${m.action === 'rerun' ? `run ${m.runId}` : `PR #${m.pr}`}, head ${String(m.live).slice(0, 7)}). Ask the person to type: ${typeHint(m)}`,
   );
 }
 
@@ -87,7 +87,7 @@ export async function approvalRecorder(payload, deps) {
   if (payload?.expansion_type !== 'slash_command' || payload?.command_name !== APPROVE_NAME || payload?.command_source !== 'plugin') {
     return null; // not ours: let it through untouched
   }
-  const usage = 'Type `/ci-guard:approve ready <PR number>` or `/ci-guard:approve rerun <run id>`.';
+  const usage = 'Type `/ci-guard:approve ready <PR number>`, `/ci-guard:approve update <PR number>` or `/ci-guard:approve rerun <run id>`.';
   const parts = String(payload.command_args ?? '').trim().split(/\s+/).filter(Boolean);
   if (parts.length !== 2) return block(`ci-guard recorded nothing: expected exactly two arguments. ${usage}`);
   const [action, target] = parts;
@@ -102,12 +102,13 @@ export async function approvalRecorder(payload, deps) {
   let head;
   let what;
   try {
-    if (action === 'ready') {
+    if (action === 'ready' || action === 'update') {
       const pr = await deps.api(`repos/${repo}/pulls/${target}`);
       if (!pr || pr.state !== 'open') return block(`ci-guard recorded nothing: ${repo} PR #${target} is not open.`);
-      if (!pr.draft) return block(`ci-guard recorded nothing: ${repo} PR #${target} is already ready for review.`);
+      if (action === 'ready' && !pr.draft) return block(`ci-guard recorded nothing: ${repo} PR #${target} is already ready for review.`);
+      if (action === 'update' && pr.draft) return block(`ci-guard recorded nothing: ${repo} PR #${target} is a draft, and a branch update needs no approval.`);
       head = pr.head?.sha;
-      what = `mark ${repo} PR #${target} ready for review`;
+      what = action === 'ready' ? `mark ${repo} PR #${target} ready for review` : `update the branch of ${repo} PR #${target} (starts a full run)`;
     } else {
       const run = await deps.api(`repos/${repo}/actions/runs/${target}`);
       head = run?.head_sha;
@@ -124,7 +125,7 @@ export async function approvalRecorder(payload, deps) {
       action,
       repo,
       target,
-      ...(action === 'ready' ? { pr: target } : { run_id: target }),
+      ...(action === 'rerun' ? { run_id: target } : { pr: target }),
       head_sha: head,
       session_id: payload.session_id,
       cc_pid: pair.pid,

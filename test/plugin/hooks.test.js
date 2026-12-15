@@ -313,3 +313,31 @@ test('edit-gate: protects the plugin folder and data folder', () => {
   }
   for (const p of ['/work/repo/src/a.js', '/plugin/rootless/x', undefined]) assert.equal(editGate({ tool_input: { file_path: p } }, d), null);
 });
+
+test('update: a typed update command records for a ready PR only, and the gate spends it once', async () => {
+  const d = deps({ api: stubApi({ 'repos/o/r/pulls/43': { state: 'open', draft: false, head: { sha: SHA_A } } }) });
+  const none = await approvalRecorder(typed('update 42'), d);
+  assert.match(none.reason, /is a draft/);
+  assert.deepEqual(records(d), []);
+  const closed = await approvalRecorder(typed('update 44'), d);
+  assert.match(closed.reason, /not open/);
+  const ok = await approvalRecorder(typed('update 43'), d);
+  assert.match(ok.reason, /approved once: update the branch of o\/r PR #43/);
+  const rec = JSON.parse(readFileSync(join(approvalsDir(d.dataDir), records(d)[0]), 'utf8'));
+  assert.deepEqual([rec.action, rec.target, rec.pr, rec.head_sha], ['update', '43', '43', SHA_A]);
+  const cmd = 'gh pr update-branch 43';
+  assert.ok(isDeny(await bashGate(bash('gh pr update-branch 43 -R o/r', { session_id: 'other' }), d)));
+  assert.ok(isDeny(await bashGate(bash('gh pr ready 43'), d)), 'update does not unlock ready');
+  assert.equal(await bashGate(bash(cmd), d), null);
+  const again = await bashGate(bash(cmd), d);
+  assert.ok(isDeny(again));
+  assert.match(denyReason(again), /type: \/ci-guard:approve update 43/);
+});
+
+test('update: the approval is voided by a new push', async () => {
+  const api = stubApi({ 'repos/o/r/pulls/43': { state: 'open', draft: false, head: { sha: SHA_A } } });
+  const d = deps({ api });
+  await approve(d, 'update 43');
+  api.table['repos/o/r/pulls/43'] = { state: 'open', draft: false, head: { sha: SHA_B } };
+  assert.ok(isDeny(await bashGate(bash('gh pr update-branch 43'), d)));
+});

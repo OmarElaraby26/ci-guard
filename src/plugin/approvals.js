@@ -8,7 +8,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, lstatS
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 
-export const ACTIONS = new Set(['ready', 'rerun']);
+export const ACTIONS = new Set(['ready', 'rerun', 'update']);
 export const DEFAULT_TTL_SECONDS = 3600;
 
 const STR = (v) => typeof v === 'string' && v.length > 0;
@@ -88,7 +88,7 @@ export function claim(dataDir, needs, { sessionId, pair, now = Date.now(), uid =
   }
   const chosen = [];
   for (const need of needs) {
-    const target = need.action === 'ready' ? need.pr : need.runId;
+    const target = need.action === 'rerun' ? need.runId : need.pr;
     const live = need.live;
     const hit = records.find(
       ({ file, rec }) =>

@@ -125,6 +125,7 @@ async function ghCommand(cmd, ctx, out) {
   }
   if (group === 'pr' && verb === 'create') return prCreate(args, dyn, cmd, ctx, out);
   if (group === 'pr' && verb === 'ready') return prReady(args, dyn, cmd, ctx, out);
+  if (group === 'pr' && verb === 'update-branch') return prUpdateBranch(args, dyn, cmd, ctx, out);
   if (group === 'run' && verb === 'rerun') return runRerun(args, dyn, cmd, ctx, out);
   if (group === 'api') return ghApiCall(args, dyn, cmd, ctx, out);
 }
@@ -149,15 +150,12 @@ function prCreate(args, dyn, cmd, ctx, out) {
   if (!draft) out.denies.push(deny('E1', 'ci-guard: a pull request must open as a draft. Add --draft.'));
 }
 
-async function prReady(args, dyn, cmd, ctx, out) {
-  const { pos, flags } = splitArgs(args.slice(2), dyn.slice(2), REPO_VALUE);
-  if (hasFlag(flags, '--undo')) return; // converting to draft saves CI
-  const repo0 = repoFrom(flags, cmd, ctx);
-  let repo = repo0;
+async function resolvePr(pos, flags, cmd, ctx, out, code, what) {
+  let repo = repoFrom(flags, cmd, ctx);
   let spec = pos[0];
   if (spec?.dyn) {
-    out.denies.push(deny('E2', 'ci-guard: cannot read the PR argument of `gh pr ready`. Give a PR number.'));
-    return;
+    out.denies.push(deny(code, `ci-guard: cannot read the PR argument of \`${what}\`. Give a PR number.`));
+    return null;
   }
   const url = spec && /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(spec.v);
   if (url) {
@@ -165,15 +163,44 @@ async function prReady(args, dyn, cmd, ctx, out) {
     spec = { v: url[2] };
   }
   if (!repo || !REPO_RE.test(repo)) {
-    out.denies.push(deny('E2', 'ci-guard: cannot tell which repository `gh pr ready` targets. Pass -R owner/repo.'));
-    return;
+    out.denies.push(deny(code, `ci-guard: cannot tell which repository \`${what}\` targets. Pass -R owner/repo.`));
+    return null;
   }
   const pr = await ctx.prNumber(repo, spec?.v, ctx.cwd);
   if (!pr) {
-    out.denies.push(deny('E2', 'ci-guard: cannot resolve the PR for `gh pr ready`. Give a PR number.'));
+    out.denies.push(deny(code, `ci-guard: cannot resolve the PR for \`${what}\`. Give a PR number.`));
+    return null;
+  }
+  return { repo, pr: String(pr) };
+}
+
+async function prReady(args, dyn, cmd, ctx, out) {
+  const { pos, flags } = splitArgs(args.slice(2), dyn.slice(2), REPO_VALUE);
+  if (hasFlag(flags, '--undo')) return; // converting to draft saves CI
+  const t = await resolvePr(pos, flags, cmd, ctx, out, 'E2', 'gh pr ready');
+  if (t) out.needs.push({ action: 'ready', repo: t.repo, pr: t.pr });
+}
+
+// Updating a branch pushes a merge commit and starts CI. A draft runs the
+// fast tier only, so it passes. A ready PR starts a full run and needs a typed approval.
+async function updateBranchNeed(repo, pr, ctx, out) {
+  let info;
+  try {
+    info = await ctx.api(`repos/${repo}/pulls/${pr}`);
+  } catch {
+    info = null;
+  }
+  if (!info || typeof info.draft !== 'boolean') {
+    out.denies.push(deny('E5-update', `ci-guard: cannot read whether ${repo} PR #${pr} is a draft, so the branch update is denied. Failing closed.`));
     return;
   }
-  out.needs.push({ action: 'ready', repo, pr: String(pr) });
+  if (!info.draft) out.needs.push({ action: 'update', repo, pr: String(pr) });
+}
+
+async function prUpdateBranch(args, dyn, cmd, ctx, out) {
+  const { pos, flags } = splitArgs(args.slice(2), dyn.slice(2), REPO_VALUE);
+  const t = await resolvePr(pos, flags, cmd, ctx, out, 'E5-update', 'gh pr update-branch');
+  if (t) await updateBranchNeed(t.repo, t.pr, ctx, out);
 }
 
 async function runRerun(args, dyn, cmd, ctx, out) {
@@ -279,10 +306,33 @@ async function ghApiCall(args, dyn, cmd, ctx, out) {
     out.needs.push({ action: 'rerun', repo, runId: String(j.run_id) });
     return;
   }
+  // Editing the title or body of a PR or an issue. Any other key (state, base, ...) is denied.
+  if (method === 'PATCH' && /^(pulls|issues)\/\d+$/.test(rest)) {
+    const keys = await bodyKeys(fields, input, ctx);
+    if (keys && keys.length > 0 && keys.every((k) => k === 'title' || k === 'body')) return;
+    return allowDeny('only title and body may change');
+  }
+  // Labels
+  if (method === 'POST' && /^issues\/\d+\/labels$/.test(rest)) return;
+  if (method === 'DELETE' && /^issues\/\d+\/labels\/[^/]+$/.test(rest)) return;
+  // Branch update: pushes a merge commit and starts CI
+  if (method === 'PUT' && (g = /^pulls\/(\d+)\/update-branch$/.exec(rest))) {
+    await updateBranchNeed(repo, g[1], ctx, out);
+    return;
+  }
   if (method === 'POST' && /^(issues|pulls)\/\d+\/comments$/.test(rest)) return;
   if (method === 'POST' && /^pulls\/\d+\/comments\/\d+\/replies$/.test(rest)) return;
   if (method === 'POST' && /^actions\/runs\/\d+\/cancel$/.test(rest)) return;
   allowDeny('slice 1 allow list');
+}
+
+async function bodyKeys(fields, input, ctx) {
+  if (input) {
+    const b = await restBody([], input, ctx);
+    return b ? Object.keys(b) : null;
+  }
+  for (const f of fields) if (f.dyn) return null;
+  return fields.map((f) => f.key);
 }
 
 async function restBody(fields, input, ctx) {
