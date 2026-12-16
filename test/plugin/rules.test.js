@@ -143,6 +143,7 @@ test('D: unlisted gh api writes are denied, reads and allow-listed writes pass',
     'gh api repos/o/r/pulls/42/comments -f body=hi -f path=a -F line=1',
     'gh api repos/o/r/pulls/42/comments/9/replies -f body=hi',
     'gh api -X POST repos/o/r/actions/runs/900/cancel',
+    'gh api -X POST repos/o/r/actions/runs/900/force-cancel',
   ]) await allowed(c);
 });
 
@@ -315,5 +316,11 @@ test('everyday gh subcommands stay allowed', async () => {
   ]) {
     const r = await analyze(parse(c).commands, ctx);
     assert.deepEqual(r, { denies: [], needs: [] }, c);
+  }
+});
+
+test('D: force-cancel is allowed for POST on a numeric run only', async () => {
+  for (const c of ['gh api -X PUT repos/o/r/actions/runs/900/force-cancel', 'gh api -X DELETE repos/o/r/actions/runs/900/force-cancel', 'gh api -X POST repos/o/r/actions/runs/900/force-cancel/x', 'gh api -X POST repos/o/r/actions/runs/abc/force-cancel']) {
+    await denied(c, 'D-api');
   }
 });

@@ -73,7 +73,7 @@ test('recorder: the recorded human fixture (one argument) records nothing and na
   const r = await approvalRecorder(fx('approve-skill/user-prompt-expansion-typed-human.json'), d);
   assert.equal(r.decision, 'block');
   assert.match(r.reason, /recorded nothing/);
-  assert.match(r.reason, /\/ci-guard:approve ready <PR number>/);
+  assert.match(r.reason, /\/ci-guard:approve ready \[<owner>\/<repo>\] <PR number>/);
   assert.deepEqual(records(d), []);
 });
 
@@ -137,7 +137,7 @@ test('gate: denies without an approval and tells the person what to type', async
   const d = deps();
   const r = await bashGate(bash(READY), d);
   assert.ok(isDeny(r));
-  assert.match(denyReason(r), /Ask the person to type: \/ci-guard:approve ready 42/);
+  assert.match(denyReason(r), /Ask the person to type: \/ci-guard:approve ready o\/r 42/);
   assert.match(denyReason(r), new RegExp(SHA_A.slice(0, 7)));
 });
 
@@ -331,7 +331,7 @@ test('update: a typed update command records for a ready PR only, and the gate s
   assert.equal(await bashGate(bash(cmd), d), null);
   const again = await bashGate(bash(cmd), d);
   assert.ok(isDeny(again));
-  assert.match(denyReason(again), /type: \/ci-guard:approve update 43/);
+  assert.match(denyReason(again), /type: \/ci-guard:approve update o\/r 43/);
 });
 
 test('update: the approval is voided by a new push', async () => {
@@ -340,4 +340,106 @@ test('update: the approval is voided by a new push', async () => {
   await approve(d, 'update 43');
   api.table['repos/o/r/pulls/43'] = { state: 'open', draft: false, head: { sha: SHA_B } };
   assert.ok(isDeny(await bashGate(bash('gh pr update-branch 43'), d)));
+});
+
+// ------------------------------------------------------------ repository argument
+
+const M = 'OmarElaraby26/marketplace';
+const MSHA = 'c'.repeat(40);
+const mApi = () =>
+  stubApi({
+    [`repos/${M}/actions/runs/49919637567`]: { head_sha: MSHA },
+    [`repos/${M}/pulls/20`]: { state: 'open', draft: true, head: { sha: MSHA } },
+    [`repos/${M}/pulls/21`]: { state: 'open', draft: false, head: { sha: MSHA } },
+  });
+// the session folder belongs to another repository (an ops repo), as in the owner's setup
+const opsDeps = (over = {}) => {
+  const api = mApi();
+  return { ...deps({ api, repoFromCwd: () => 'org/ops', ...over }), context: () => stubCtx({ api, repo: 'org/ops' }) };
+};
+
+test('recorder: a repository argument beats the folder repository and binds the record to it', async () => {
+  const d = opsDeps();
+  const r = await approvalRecorder(typed(`rerun ${M} 49919637567`), d);
+  assert.match(r.reason, /approved once: re-run OmarElaraby26\/marketplace run 49919637567/);
+  const rec = JSON.parse(readFileSync(join(approvalsDir(d.dataDir), records(d)[0]), 'utf8'));
+  assert.deepEqual([rec.repo, rec.action, rec.target, rec.head_sha], [M, 'rerun', '49919637567', MSHA]);
+  assert.deepEqual(d.api.calls, [`repos/${M}/actions/runs/49919637567`]);
+});
+
+test('recorder: the owner/repo#number form works for ready and update only', async () => {
+  const d = opsDeps();
+  assert.match((await approvalRecorder(typed(`ready ${M}#20`), d)).reason, /approved once: mark OmarElaraby26\/marketplace PR #20/);
+  assert.match((await approvalRecorder(typed(`update ${M}#21`), d)).reason, /approved once: update the branch of OmarElaraby26\/marketplace PR #21/);
+  const bad = await approvalRecorder(typed(`rerun ${M}#49919637567`), d);
+  assert.match(bad.reason, /recorded nothing/);
+  assert.equal(records(d).length, 2);
+});
+
+test('recorder: an invalid repository records nothing and calls no API', async () => {
+  const bads = ['o', 'o/', '/r', 'a/b/c', '-o/r', 'o-/r', 'o--x/r', 'o_x/r', 'o/r$x', 'o/r;ls', 'o/..', 'o/.', `${'a'.repeat(40)}/r`, `o/${'r'.repeat(101)}`, 'https://github.com/o/r', 'o/r%20', '../x', 'o/r\\x'];
+  for (const bad of bads) {
+    const d = opsDeps();
+    const r = await approvalRecorder(typed(`ready ${bad} 20`), d);
+    assert.equal(r.decision, 'block', bad);
+    assert.match(r.reason, /recorded nothing/, bad);
+    assert.deepEqual(records(d), [], bad);
+    assert.deepEqual(d.api.calls, [], bad);
+  }
+});
+
+test('recorder: no repository argument and an unresolvable folder tells the person to add owner/repo', async () => {
+  const d = deps({ repoFromCwd: () => null });
+  const r = await approvalRecorder(typed('rerun 900'), d);
+  assert.match(r.reason, /recorded nothing/);
+  assert.match(r.reason, /Add it: \/ci-guard:approve rerun <owner>\/<repo> 900/);
+  assert.deepEqual(records(d), []);
+});
+
+test('recorder: without a repository argument the folder repository still applies', async () => {
+  const d = opsDeps();
+  const r = await approvalRecorder(typed('rerun 49919637567'), d);
+  assert.match(r.reason, /GitHub could not be read/); // org/ops has no such run
+  assert.deepEqual(records(d), []);
+});
+
+test('gate: the denial names the copyable command with the repository', async () => {
+  const d = opsDeps();
+  const rerun = await bashGate(bash(`gh run rerun 49919637567 --repo ${M}`, { cwd: '/ops' }), d);
+  assert.match(denyReason(rerun), /Ask the person to type: \/ci-guard:approve rerun OmarElaraby26\/marketplace 49919637567$/);
+  const ready = await bashGate(bash(`gh pr ready 20 -R ${M}`, { cwd: '/ops' }), d);
+  assert.match(denyReason(ready), /Ask the person to type: \/ci-guard:approve ready OmarElaraby26\/marketplace 20$/);
+});
+
+test('gate: a record made with a repository argument from another folder is matched for every repository form, once', async () => {
+  const forms = [
+    [`ready ${M} 20`, `gh pr ready 20 --repo ${M}`],
+    [`ready ${M} 20`, `gh pr ready 20 -R ${M}`],
+    [`ready ${M} 20`, `gh pr ready 20 --repo=${M}`],
+    [`ready ${M} 20`, `GH_REPO=${M} gh pr ready 20`],
+    [`ready ${M} 20`, `gh pr ready https://github.com/${M}/pull/20`],
+    [`ready ${M}#20`, `gh pr ready 20 -R ${M}`],
+    [`update ${M} 21`, `gh pr update-branch 21 -R ${M}`],
+    [`update ${M} 21`, `gh pr update-branch https://github.com/${M}/pull/21`],
+    [`update ${M} 21`, `gh api -X PUT repos/${M}/pulls/21/update-branch`],
+    [`rerun ${M} 49919637567`, `gh run rerun 49919637567 --repo ${M}`],
+    [`rerun ${M} 49919637567`, `gh run rerun 49919637567 -R ${M}`],
+    [`rerun ${M} 49919637567`, `GH_REPO=${M} gh run rerun 49919637567`],
+    [`rerun ${M} 49919637567`, `gh api -X POST repos/${M}/actions/runs/49919637567/rerun`],
+    [`rerun ${M} 49919637567`, `gh api -X POST repos/${M}/actions/runs/49919637567/rerun-failed-jobs`],
+  ];
+  for (const [args, command] of forms) {
+    const d = opsDeps();
+    assert.ok(isDeny(await bashGate(bash(command, { cwd: '/ops' }), d)), `before approval: ${command}`);
+    await approvalRecorder(typed(args), d);
+    assert.equal(await bashGate(bash(command, { cwd: '/ops' }), d), null, command);
+    assert.ok(isDeny(await bashGate(bash(command, { cwd: '/ops' }), d)), `single use: ${command}`);
+  }
+});
+
+test('gate: a record bound to one repository does not satisfy the same number in another', async () => {
+  const d = opsDeps();
+  await approvalRecorder(typed(`rerun ${M} 49919637567`), d);
+  assert.ok(isDeny(await bashGate(bash('gh run rerun 49919637567 --repo other/repo', { cwd: '/ops' }), d)));
+  assert.ok(isDeny(await bashGate(bash('gh run rerun 49919637567', { cwd: '/ops' }), d)));
 });

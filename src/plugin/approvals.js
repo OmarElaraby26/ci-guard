@@ -49,7 +49,7 @@ export function validateShape(rec, fileNonce) {
   if (rec.version !== 1) return 'unknown version';
   if (!ACTIONS.has(rec.action)) return 'unknown action';
   if (!STR(rec.repo) || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(rec.repo)) return 'bad repo';
-  if (!STR(rec.target) || !/^[1-9]\d{0,9}$/.test(rec.target)) return 'bad target';
+  if (!STR(rec.target) || !/^[1-9]\d{0,18}$/.test(rec.target)) return 'bad target';
   if (!/^[0-9a-f]{40}$/.test(rec.head_sha ?? '')) return 'bad head sha';
   if (!STR(rec.session_id)) return 'no session id';
   if (!Number.isInteger(rec.cc_pid) || rec.cc_pid <= 1) return 'bad cc_pid';

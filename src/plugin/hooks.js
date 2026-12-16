@@ -15,7 +15,19 @@ const preDeny = (reason) => ({
 });
 
 export function typeHint(need) {
-  return `/ci-guard:approve ${need.action} ${need.action === 'rerun' ? need.runId : need.pr}`;
+  return `/ci-guard:approve ${need.action} ${need.repo} ${need.action === 'rerun' ? need.runId : need.pr}`;
+}
+
+// GitHub names: an owner is 1 to 39 letters, digits or single hyphens and does not
+// start or end with a hyphen. A repository is 1 to 100 letters, digits, `.`, `_` or `-`,
+// and is not `.` or `..`.
+const OWNER_RE = /^(?!-)(?!.*--)(?!.*-$)[A-Za-z0-9-]{1,39}$/;
+const NAME_RE = /^[A-Za-z0-9._-]{1,100}$/;
+
+export function parseRepo(text) {
+  const m = /^([^/]+)\/([^/]+)$/.exec(text);
+  if (!m || !OWNER_RE.test(m[1]) || !NAME_RE.test(m[2]) || m[2] === '.' || m[2] === '..') return null;
+  return `${m[1]}/${m[2]}`;
 }
 
 // ------------------------------------------------------------- bash-gate
@@ -87,17 +99,28 @@ export async function approvalRecorder(payload, deps) {
   if (payload?.expansion_type !== 'slash_command' || payload?.command_name !== APPROVE_NAME || payload?.command_source !== 'plugin') {
     return null; // not ours: let it through untouched
   }
-  const usage = 'Type `/ci-guard:approve ready <PR number>`, `/ci-guard:approve update <PR number>` or `/ci-guard:approve rerun <run id>`.';
+  const usage =
+    'Type `/ci-guard:approve ready [<owner>/<repo>] <PR number>`, `/ci-guard:approve update [<owner>/<repo>] <PR number>` or `/ci-guard:approve rerun [<owner>/<repo>] <run id>`.';
   const parts = String(payload.command_args ?? '').trim().split(/\s+/).filter(Boolean);
-  if (parts.length !== 2) return block(`ci-guard recorded nothing: expected exactly two arguments. ${usage}`);
-  const [action, target] = parts;
+  if (parts.length !== 2 && parts.length !== 3) return block(`ci-guard recorded nothing: expected an action, an optional <owner>/<repo> and a number. ${usage}`);
+  const action = parts[0];
+  let target = parts[parts.length - 1];
+  let repoArg = parts.length === 3 ? parts[1] : null;
   if (!ACTIONS.has(action)) return block(`ci-guard recorded nothing: unknown action "${action}". ${usage}`);
-  if (!/^[1-9]\d{0,9}$/.test(target)) return block(`ci-guard recorded nothing: "${target}" is not a number. ${usage}`);
+  const short = parts.length === 2 && action !== 'rerun' ? /^([^#\s]+)#(.+)$/.exec(target) : null; // <owner>/<repo>#<number>
+  if (short) [, repoArg, target] = short;
+  let repo = null;
+  if (repoArg !== null) {
+    repo = parseRepo(repoArg);
+    if (!repo) return block(`ci-guard recorded nothing: "${repoArg}" is not a valid GitHub <owner>/<repo>. ${usage}`);
+  }
+  // PR numbers are small. Workflow run ids are 11 digits today, so a run id may use up to 19.
+  if (!(action === 'rerun' ? /^[1-9]\d{0,18}$/ : /^[1-9]\d{0,9}$/).test(target)) return block(`ci-guard recorded nothing: "${target}" is not a number. ${usage}`);
   if (!deps.dataDir) return block('ci-guard recorded nothing: CLAUDE_PLUGIN_DATA is not set.');
   const pair = deps.pair();
   if (!pair.ok) return block(`ci-guard recorded nothing: cannot read this session's process identity (${pair.error}).`);
-  const repo = deps.repoFromCwd(payload.cwd);
-  if (!repo) return block('ci-guard recorded nothing: cannot tell the GitHub repository of the current folder.');
+  if (!repo) repo = deps.repoFromCwd(payload.cwd);
+  if (!repo) return block(`ci-guard recorded nothing: cannot tell the GitHub repository of the current folder. Add it: /ci-guard:approve ${action} <owner>/<repo> ${target}`);
 
   let head;
   let what;

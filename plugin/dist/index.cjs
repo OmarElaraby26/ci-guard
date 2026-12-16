@@ -813,7 +813,7 @@ async function ghApiCall(args, dyn, cmd, ctx, out) {
   }
   if (method === "POST" && /^(issues|pulls)\/\d+\/comments$/.test(rest)) return;
   if (method === "POST" && /^pulls\/\d+\/comments\/\d+\/replies$/.test(rest)) return;
-  if (method === "POST" && /^actions\/runs\/\d+\/cancel$/.test(rest)) return;
+  if (method === "POST" && /^actions\/runs\/\d+\/(force-)?cancel$/.test(rest)) return;
   allowDeny("slice 1 allow list");
 }
 async function bodyKeys(fields, input, ctx) {
@@ -939,7 +939,7 @@ function validateShape(rec, fileNonce) {
   if (rec.version !== 1) return "unknown version";
   if (!ACTIONS.has(rec.action)) return "unknown action";
   if (!STR(rec.repo) || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(rec.repo)) return "bad repo";
-  if (!STR(rec.target) || !/^[1-9]\d{0,9}$/.test(rec.target)) return "bad target";
+  if (!STR(rec.target) || !/^[1-9]\d{0,18}$/.test(rec.target)) return "bad target";
   if (!/^[0-9a-f]{40}$/.test(rec.head_sha ?? "")) return "bad head sha";
   if (!STR(rec.session_id)) return "no session id";
   if (!Number.isInteger(rec.cc_pid) || rec.cc_pid <= 1) return "bad cc_pid";
@@ -1039,7 +1039,14 @@ var preDeny = (reason) => ({
   hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason }
 });
 function typeHint(need) {
-  return `/ci-guard:approve ${need.action} ${need.action === "rerun" ? need.runId : need.pr}`;
+  return `/ci-guard:approve ${need.action} ${need.repo} ${need.action === "rerun" ? need.runId : need.pr}`;
+}
+var OWNER_RE = /^(?!-)(?!.*--)(?!.*-$)[A-Za-z0-9-]{1,39}$/;
+var NAME_RE = /^[A-Za-z0-9._-]{1,100}$/;
+function parseRepo(text) {
+  const m = /^([^/]+)\/([^/]+)$/.exec(text);
+  if (!m || !OWNER_RE.test(m[1]) || !NAME_RE.test(m[2]) || m[2] === "." || m[2] === "..") return null;
+  return `${m[1]}/${m[2]}`;
 }
 async function bashGate(payload, deps) {
   const command = payload?.tool_input?.command;
@@ -1096,17 +1103,26 @@ async function approvalRecorder(payload, deps) {
   if (payload?.expansion_type !== "slash_command" || payload?.command_name !== APPROVE_NAME || payload?.command_source !== "plugin") {
     return null;
   }
-  const usage = "Type `/ci-guard:approve ready <PR number>`, `/ci-guard:approve update <PR number>` or `/ci-guard:approve rerun <run id>`.";
+  const usage = "Type `/ci-guard:approve ready [<owner>/<repo>] <PR number>`, `/ci-guard:approve update [<owner>/<repo>] <PR number>` or `/ci-guard:approve rerun [<owner>/<repo>] <run id>`.";
   const parts = String(payload.command_args ?? "").trim().split(/\s+/).filter(Boolean);
-  if (parts.length !== 2) return block(`ci-guard recorded nothing: expected exactly two arguments. ${usage}`);
-  const [action, target] = parts;
+  if (parts.length !== 2 && parts.length !== 3) return block(`ci-guard recorded nothing: expected an action, an optional <owner>/<repo> and a number. ${usage}`);
+  const action = parts[0];
+  let target = parts[parts.length - 1];
+  let repoArg = parts.length === 3 ? parts[1] : null;
   if (!ACTIONS.has(action)) return block(`ci-guard recorded nothing: unknown action "${action}". ${usage}`);
-  if (!/^[1-9]\d{0,9}$/.test(target)) return block(`ci-guard recorded nothing: "${target}" is not a number. ${usage}`);
+  const short = parts.length === 2 && action !== "rerun" ? /^([^#\s]+)#(.+)$/.exec(target) : null;
+  if (short) [, repoArg, target] = short;
+  let repo = null;
+  if (repoArg !== null) {
+    repo = parseRepo(repoArg);
+    if (!repo) return block(`ci-guard recorded nothing: "${repoArg}" is not a valid GitHub <owner>/<repo>. ${usage}`);
+  }
+  if (!(action === "rerun" ? /^[1-9]\d{0,18}$/ : /^[1-9]\d{0,9}$/).test(target)) return block(`ci-guard recorded nothing: "${target}" is not a number. ${usage}`);
   if (!deps.dataDir) return block("ci-guard recorded nothing: CLAUDE_PLUGIN_DATA is not set.");
   const pair = deps.pair();
   if (!pair.ok) return block(`ci-guard recorded nothing: cannot read this session's process identity (${pair.error}).`);
-  const repo = deps.repoFromCwd(payload.cwd);
-  if (!repo) return block("ci-guard recorded nothing: cannot tell the GitHub repository of the current folder.");
+  if (!repo) repo = deps.repoFromCwd(payload.cwd);
+  if (!repo) return block(`ci-guard recorded nothing: cannot tell the GitHub repository of the current folder. Add it: /ci-guard:approve ${action} <owner>/<repo> ${target}`);
   let head;
   let what;
   try {

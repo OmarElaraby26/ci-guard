@@ -322,7 +322,7 @@ async function ghApiCall(args, dyn, cmd, ctx, out) {
   }
   if (method === 'POST' && /^(issues|pulls)\/\d+\/comments$/.test(rest)) return;
   if (method === 'POST' && /^pulls\/\d+\/comments\/\d+\/replies$/.test(rest)) return;
-  if (method === 'POST' && /^actions\/runs\/\d+\/cancel$/.test(rest)) return;
+  if (method === 'POST' && /^actions\/runs\/\d+\/(force-)?cancel$/.test(rest)) return;
   allowDeny('slice 1 allow list');
 }
 

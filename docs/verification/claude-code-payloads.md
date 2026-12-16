@@ -179,7 +179,7 @@ The two options are not exclusive. Option 1 plus 2 gives a detector and a backst
 
 ## Approve skill and UserPromptExpansion
 
-Tariq's redesign of design section 10.5: a person types `/ci-guard:approve <action> <PR>`. A `UserPromptExpansion` hook records the approval and blocks the expansion, so the model never sees it. The test plugin is named `ci-guard`. Its skill `approve` has `disable-model-invocation: true`. Its hooks are:
+Tariq's redesign of design section 10.5: a person types `/ci-guard:approve <action> [<owner>/<repo>] <number>`. The repository is optional and defaults to the repository of the payload `cwd` (amended by #5: the session folder can belong to another repository than the PR or run). A `UserPromptExpansion` hook records the approval and blocks the expansion, so the model never sees it. The test plugin is named `ci-guard`. Its skill `approve` has `disable-model-invocation: true`. Its hooks are:
 
 - A logger on every `UserPromptExpansion`.
 - A recorder on `UserPromptExpansion` with matcher `ci-guard:approve`. It writes a record when `command_name` is `ci-guard:approve` and `command_source` is `plugin`, then returns `{"decision":"block"}`.

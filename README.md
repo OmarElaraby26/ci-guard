@@ -139,7 +139,7 @@ What it blocks, through a `PreToolUse` hook on Bash:
 
 - `gh pr create` unless it opens a draft, and the same for `gh api` `POST /repos/{o}/{r}/pulls` without `draft: true` and the GraphQL `createPullRequest` without `isDraft: true` (rule E1).
 - Marking a PR ready (`gh pr ready`, the GraphQL `markPullRequestReadyForReview`) and re-running (`gh run rerun`, REST `/actions/runs/{id}/rerun`, `/rerun-failed-jobs`, `/actions/jobs/{id}/rerun`), unless a person typed an approval (rules E2 and E4). `gh pr ready --undo` is allowed.
-- Every `gh api` write that is not on the allow list, and `curl` or `wget` writes to `api.github.com` (rule D). Reads pass. The allow list: draft PR create, issue and PR comments and review-comment replies, `PATCH` of a PR or an issue when the body holds only `title` and `body` (so `-F body=@file` works while `gh pr edit` is unavailable), label add (`POST .../issues/{n}/labels`) and remove (`DELETE .../labels/{name}`), `PUT .../pulls/{n}/update-branch`, `actions/runs/{id}/cancel`, the GraphQL mutations `addComment`, `addPullRequestReviewComment` and `convertPullRequestToDraft`, and the approved ready and re-run calls.
+- Every `gh api` write that is not on the allow list, and `curl` or `wget` writes to `api.github.com` (rule D). Reads pass. The allow list: draft PR create, issue and PR comments and review-comment replies, `PATCH` of a PR or an issue when the body holds only `title` and `body` (so `-F body=@file` works while `gh pr edit` is unavailable), label add (`POST .../issues/{n}/labels`) and remove (`DELETE .../labels/{name}`), `PUT .../pulls/{n}/update-branch`, `actions/runs/{id}/cancel` and `actions/runs/{id}/force-cancel` (POST only), the GraphQL mutations `addComment`, `addPullRequestReviewComment` and `convertPullRequestToDraft`, and the approved ready and re-run calls.
 - Updating the branch of a PR (`gh pr update-branch`, `PUT .../update-branch`). A draft PR passes, because only the fast tier runs. A PR that is ready starts a full run, so it needs a typed approval (`update`, below). Everything else in `gh` that is not `gh api`, `gh pr create`, `gh pr ready`, `gh pr update-branch` or `gh run rerun` is not gated in slice 1, including `gh pr merge`, `gh pr review`, `gh pr edit`, `gh issue ...`, `gh release create` and `gh label create`.
 - A nested `claude` session (`-p`, `--print`, `--resume`, `--continue`, `--session-id`, a prompt, `attach`) and the keystroke-injection commands `tmux send-keys` and `paste-buffer`, `screen -X stuff`, `kitty @ send-text`, `wezterm cli send-text` (rule C, a backstop).
 
@@ -148,12 +148,14 @@ What it blocks, through a `PreToolUse` hook on Bash:
 A person types one of these in the Claude Code prompt:
 
 ```
-/ci-guard:approve ready <PR number>
-/ci-guard:approve update <PR number>   (branch update of a PR that is already ready)
-/ci-guard:approve rerun <run id>
+/ci-guard:approve ready [<owner>/<repo>] <PR number>
+/ci-guard:approve update [<owner>/<repo>] <PR number>   (branch update of a PR that is already ready)
+/ci-guard:approve rerun [<owner>/<repo>] <run id>
 ```
 
-A `UserPromptExpansion` hook records the approval and blocks the expansion, so the model never sees the command. It resolves the repository from the current folder with git and the head SHA from GitHub, and prints both so you see exactly what you approved. The record is single use, expires after one hour, and is bound to the session and to the Claude Code process that recorded it. A new push, a restart of Claude Code, a resumed or headless session, or another session voids or rejects it. The model cannot call the skill: it has `disable-model-invocation: true`, and a `PreToolUse` deny on the `Skill` tool covers the case where a message only mentions the command. No answer to a question menu is an approval. Decision record: [ADR-0002](docs/adr/0002-typed-command-approvals.md).
+`<owner>/<repo>` is optional. Without it the repository comes from the current folder, so give it when your session runs in a different repository than the PR or run, for example `/ci-guard:approve rerun OmarElaraby26/marketplace 49919637567`. `ready` and `update` also accept `<owner>/<repo>#<number>`. A repository that is not a valid GitHub `<owner>/<repo>` records nothing. When a gate denies a command it prints the exact command to type, repository included.
+
+A `UserPromptExpansion` hook records the approval and blocks the expansion, so the model never sees the command. It takes the repository from your argument, or else from the current folder with git, and the head SHA from GitHub, and prints both so you see exactly what you approved. The record is single use, expires after one hour, and is bound to the session and to the Claude Code process that recorded it. A new push, a restart of Claude Code, a resumed or headless session, or another session voids or rejects it. The model cannot call the skill: it has `disable-model-invocation: true`, and a `PreToolUse` deny on the `Skill` tool covers the case where a message only mentions the command. No answer to a question menu is an approval. Decision record: [ADR-0002](docs/adr/0002-typed-command-approvals.md).
 
 State lives in `${CLAUDE_PLUGIN_DATA}` (`approvals/` and `approvals.log`).
 

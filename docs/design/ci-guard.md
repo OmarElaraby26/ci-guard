@@ -588,12 +588,12 @@ Why not the question menu: the verification found that a human answer to `AskUse
 The command:
 
 ```
-/ci-guard:approve <action> <target>
+/ci-guard:approve <action> [<owner>/<repo>] <target>
 ```
 
 - `<action>` is one name from the action table below.
 - `<target>` is the PR number for a PR action, or the run id, workflow file or branch that the table names. `remove-guard` takes `-`.
-- The person types no repository and no head SHA. The hook resolves the repository from the payload `cwd` with git, and the head SHA from the API.
+- The person types no head SHA. The repository is optional. When the person gives `<owner>/<repo>` (or `<owner>/<repo>#<number>` for a PR action), it must match GitHub's name rules, or the hook records nothing. Otherwise the hook resolves it from the payload `cwd` with git, and records nothing when that fails and names the command with `<owner>/<repo>` added. The session folder can belong to another repository than the PR or run, which is why the argument exists. The head SHA always comes from the API. A run id may have up to 19 digits, a PR number up to 10. The gate takes the repository from `--repo`, `-R`, `GH_REPO`, a PR URL or the API path, and the denial message prints the exact command with the repository.
 
 The skill `plugin/skills/approve/SKILL.md` has `disable-model-invocation: true`. The flag prevents "Claude from automatically loading this skill" ([skills](https://code.claude.com/docs/en/skills)). The skill body has no effect of its own.
 
@@ -602,8 +602,8 @@ The recorder, `approval-recorder`, runs on `UserPromptExpansion` with matcher `c
 1. `expansion_type` is `slash_command`.
 2. `command_name` is `ci-guard:approve`.
 3. `command_source` is `plugin`.
-4. `command_args` has exactly two parts. The action is in the action table. The target has the form that the table names for that action.
-5. The payload `cwd` resolves to a guarded repository.
+4. `command_args` has two parts, or three when a repository is given. The action is in the action table. The target has the form that the table names for that action. A given repository is a valid GitHub `<owner>/<repo>`.
+5. The repository is the given one, or else the payload `cwd` resolves to a guarded repository.
 6. For a PR action, the PR exists in that repository and is open. The hook reads its head SHA from the API.
 
 Whatever the result, the hook returns `{"decision": "block"}` with a reason, so the expansion never reaches the model. The reason names what the hook recorded, including the repository, the PR and the head SHA, or why it recorded nothing. The person therefore sees the exact head they approved.
