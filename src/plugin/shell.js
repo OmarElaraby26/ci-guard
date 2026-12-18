@@ -242,6 +242,10 @@ function scanClose(text, start, open, close, caseAware) {
   let j = start;
   let cmdStart = true;
   const cases = []; // paren depth of each open case
+  // Inside a case pattern list, `|` separates alternatives. 1 is the first word of a pattern,
+  // where only `esac` is a keyword. 2 is later in the list, where no word is a keyword.
+  let pat = 0;
+  let awaitIn = false;
   while (j < n) {
     const ch = text[j];
     if (ch === '\\') {
@@ -267,22 +271,38 @@ function scanClose(text, start, open, close, caseAware) {
       j = e < 0 ? n : e;
     } else if (aware && /[A-Za-z]/.test(ch) && (j === start || /[\s;&|(){]/.test(text[j - 1]))) {
       const w = /^[A-Za-z]+/.exec(text.slice(j, j + 16))[0];
-      if (cmdStart && w === 'case') cases.push(d);
-      else if (cmdStart && w === 'esac' && cases.length) cases.pop();
-      cmdStart = CMD_WORDS.has(w);
+      if (pat === 1 && w === 'esac') {
+        cases.pop();
+        pat = 0;
+      } else if (pat > 0) pat = 2;
+      else if (cmdStart && w === 'case') {
+        cases.push(d);
+        awaitIn = true;
+      } else if (cmdStart && w === 'esac' && cases.length) cases.pop();
+      else if (awaitIn && w === 'in') {
+        awaitIn = false;
+        pat = 1;
+      }
+      cmdStart = pat === 0 && CMD_WORDS.has(w);
       j += w.length;
     } else {
       if (ch === open) {
         d++;
         cmdStart = true;
       } else if (ch === close) {
+        if (aware && pat > 0) pat = 0;
         if (aware && cases.length && cases[cases.length - 1] === d) cmdStart = true; // pattern end
         else {
           if (--d === 0) return j;
           cmdStart = true;
         }
-      } else if (ch === ';' || ch === '&' || ch === '|' || ch === '\n' || ch === '{' || ch === '!') cmdStart = true;
-      else if (ch !== ' ' && ch !== '\t') cmdStart = false;
+      } else if (ch === '|' && pat > 0) cmdStart = false;
+      else if (ch === ';' || ch === '&' || ch === '|' || ch === '\n' || ch === '{' || ch === '!') {
+        cmdStart = true;
+        // `;;`, `;&` and `;;&` end a case clause, and the next pattern list starts
+        if (aware && cases.length && (ch === ';' || ch === '&') && text[j - 1] === ';') pat = 1;
+        else if (ch === '\n' && pat > 0) cmdStart = false;
+      } else if (ch !== ' ' && ch !== '\t') cmdStart = false;
       j++;
     }
   }

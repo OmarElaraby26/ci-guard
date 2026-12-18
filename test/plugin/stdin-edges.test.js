@@ -259,6 +259,22 @@ test('R6: a nested paren in a case does not end the substitution early', async (
   await passes('cat <(case $(uname) in Linux) echo a;; esac)');
 });
 
+test('R7: a pattern alternative spelled case or esac is not a keyword', async () => {
+  for (const sep of [';;', ';&', ';;&']) {
+    for (const pats of ['a|case', 'a|esac', '(a|case)', '(a|esac)', 'case|a', 'a|case|b']) {
+      const clause = pats.startsWith('(') ? pats : `${pats})`;
+      await needs(`cat <(case x in ${clause} echo 1${sep} b) ${READY}${sep} esac)`, 'ready');
+      await needs(`cat <(case x in b) echo 1${sep} ${clause} ${READY};; esac)`, 'ready');
+    }
+  }
+  await needs(`cat <(case x in a|case) ${READY};; esac)`, 'ready');
+  await needs(`cat <(case x in a|esac) ${READY};; esac)`, 'ready');
+  await needs(`cat <(case x in (a|case) ${READY};; esac)`, 'ready');
+  await needs(`cat <(case x in esac); ${READY}`, 'ready');
+  await needs(`cat <(case x in a) echo 1;; esac); ${READY}`, 'ready');
+  await passes('cat <(case x in a|case) echo 1;; esac)');
+});
+
 test('the common agent commands that pipe, redirect or substitute are not denied', async () => {
   for (const c of [
     'git log --oneline | less',
