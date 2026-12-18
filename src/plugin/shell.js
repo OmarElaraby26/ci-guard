@@ -279,7 +279,7 @@ function scanClose(text, start, open, close, caseAware) {
         cases.push(d);
         awaitIn = true;
       } else if (cmdStart && w === 'esac' && cases.length) cases.pop();
-      else if (awaitIn && w === 'in') {
+      else if (awaitIn && w === 'in' && cases[cases.length - 1] === d) {
         awaitIn = false;
         pat = 1;
       }

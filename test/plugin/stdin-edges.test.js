@@ -275,6 +275,16 @@ test('R7: a pattern alternative spelled case or esac is not a keyword', async ()
   await passes('cat <(case x in a|case) echo 1;; esac)');
 });
 
+test('R7b: an `in` inside the case subject does not start the pattern list', async () => {
+  for (const subject of ['$(echo in)', '$(x in y)', '`echo in`', '$(echo $(echo in))', '$((1)) $(echo in)', '"$(echo in)"']) {
+    for (const pats of ['in|case)', 'a|case)', '(a|case)']) {
+      await needs(`cat <(case ${subject} in ${pats} ${READY};; esac)`, 'ready');
+    }
+  }
+  await needs(`cat <(case $(echo in) in in|case) ${READY};; esac)`, 'ready');
+  await passes('cat <(case $(echo in) in a) echo 1;; esac)');
+});
+
 test('the common agent commands that pipe, redirect or substitute are not denied', async () => {
   for (const c of [
     'git log --oneline | less',
