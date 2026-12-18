@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test --experimental-test-coverage --test-coverage-include='src/core/**' --test-coverage-lines=80 'test/**/*.test.js'",
+    "test": "node --test --experimental-test-coverage --test-coverage-include='src/core/**' --test-coverage-include='src/plugin/**' --test-coverage-lines=80 'test/**/*.test.js'",
     "test:fast": "node --test 'test/**/*.test.js'",
     "lint": "eslint ."
   },

@@ -33,9 +33,9 @@ jobs:
       - name: dist matches a fresh build
         run: |
           npm run build
-          if [ -n "$(git status --porcelain -- actions)" ]; then
+          if [ -n "$(git status --porcelain -- actions plugin)" ]; then
             echo "::error::committed dist/ differs from a fresh build. Run npm run build and commit the result."
-            git status --porcelain -- actions
+            git status --porcelain -- actions plugin
             exit 1
           fi
 

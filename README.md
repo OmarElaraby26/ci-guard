@@ -12,7 +12,7 @@ Release: v0.1.0, the actions layer. The Claude Code plugin layer is planned for 
 | L1 CI policy (this release) | Superseded runs cancel. Docs-only changes run lint only. Drafts run the fast tier. Heavy jobs run on ready PRs. A policy test checks the workflow. `ci-ok` fails when a required job did not succeed. A budget pre-check drops the heavy tier near the limit. | A PR that edits the workflow, the config and the action pin together. A merge: the actions do not block one. |
 | L2 merge block | No merge unless `ci-ok` passed. Use branch protection. | Not available on a private repository without a paid plan. |
 | L3 git pre-push hook | Local checks before push. Guidance only. | `git push --no-verify`, or a clone without the hook. |
-| L4 Claude Code plugin | Planned for v0.2.0. | - |
+| L4 Claude Code plugin | Slice 1 (see below): draft-only PRs, typed approval for ready and re-runs, default-deny of unlisted GitHub API writes. | The rest, planned for v0.2.0. |
 
 Known limits of the L1 budget pre-check:
 
@@ -121,9 +121,56 @@ npm run build   # regenerates the committed actions/*/dist; CI fails if it diffe
 
 Node 24 is required.
 
-## Claude Code plugin
+## Claude Code plugin (slice 1)
 
-Planned for v0.2.0. Until then, the actions are the supported layer.
+A first slice of the L4 layer, ahead of v0.2.0. It needs Claude Code, Node.js 24 and the GitHub CLI `gh` (logged in). It has no other dependency. It exists because full runs started by marking PRs ready and by re-runs can use a monthly Actions allowance in days, and nothing on the agent side gated them.
+
+Install from a clone (local marketplace), or from GitHub once this is merged:
+
+```sh
+claude plugin validate ./plugin
+claude plugin marketplace add ./path/to/ci-guard      # or: OmarElaraby26/ci-guard
+claude plugin install ci-guard@ci-guard
+```
+
+To try it for one session only, start Claude Code with `--plugin-dir ./plugin`. After an edit, run `/reload-plugins`. See [Create a marketplace](https://code.claude.com/docs/en/plugin-marketplaces).
+
+What it blocks, through a `PreToolUse` hook on Bash:
+
+- `gh pr create` and its built-in alias `gh pr new` unless it opens a draft, and the same for `gh api` `POST /repos/{o}/{r}/pulls` without `draft: true` and the GraphQL `createPullRequest` without `isDraft: true` (rule E1).
+- Marking a PR ready (`gh pr ready`, the GraphQL `markPullRequestReadyForReview`) and re-running (`gh run rerun`, REST `/actions/runs/{id}/rerun`, `/rerun-failed-jobs`, `/actions/jobs/{id}/rerun`), unless a person typed an approval (rules E2 and E4). `gh pr ready --undo` is allowed.
+- Every `gh api` write that is not on the allow list, and `curl` or `wget` writes to `api.github.com` (rule D). Reads pass. The allow list: draft PR create, issue and PR comments and review-comment replies, `PATCH` of a PR or an issue when the body holds only `title` and `body` (the gate reads the field names, not the values, so `-F body=@file` passes whether or not the file exists yet; with `--input` the JSON file must exist and be readable when the command is checked, otherwise it is denied), label add (`POST .../issues/{n}/labels`) and remove (`DELETE .../labels/{name}`), `PUT .../pulls/{n}/update-branch`, `actions/runs/{id}/cancel` and `actions/runs/{id}/force-cancel` (POST only), the GraphQL mutations `addComment`, `addPullRequestReviewComment` and `convertPullRequestToDraft`, and the approved ready and re-run calls.
+- Updating the branch of a PR (`gh pr update-branch`, `PUT .../update-branch`). A draft PR passes, because only the fast tier runs. A PR that is ready starts a full run, so it needs a typed approval (`update`, below). Everything else in `gh` that is not `gh api`, `gh pr create`, `gh pr ready`, `gh pr update-branch` or `gh run rerun` is not gated in slice 1, including `gh pr merge`, `gh pr review`, `gh pr edit`, `gh issue ...`, `gh release create` and `gh label create`.
+- Built-in aliases of guarded subcommands follow the same rules as the canonical name. `gh pr new` is the only one today.
+- A nested `claude` session (`-p`, `--print`, `--resume`, `--continue`, `--session-id`, a prompt, `attach`) and the keystroke-injection commands `tmux send-keys` and `paste-buffer`, `screen -X stuff`, `kitty @ send-text`, `wezterm cli send-text` (rule C, a backstop).
+
+### The typed approval
+
+A person types one of these in the Claude Code prompt:
+
+```
+/ci-guard:approve ready [<owner>/<repo>] <PR number>
+/ci-guard:approve update [<owner>/<repo>] <PR number>   (branch update of a PR that is already ready)
+/ci-guard:approve rerun [<owner>/<repo>] <run id>
+```
+
+`<owner>/<repo>` is optional. Without it the repository comes from the current folder, so give it when your session runs in a different repository than the PR or run, for example `/ci-guard:approve rerun OmarElaraby26/marketplace 49919637567`. `ready` and `update` also accept `<owner>/<repo>#<number>`. A repository that is not a valid GitHub `<owner>/<repo>` records nothing. When a gate denies a command it prints the exact command to type, repository included.
+
+A `UserPromptExpansion` hook records the approval and blocks the expansion, so the model never sees the command. It takes the repository from your argument, or else from the current folder with git, and the head SHA from GitHub, and prints both so you see exactly what you approved. The record is single use, expires after one hour, and is bound to the session and to the Claude Code process that recorded it. A new push, a restart of Claude Code, a resumed or headless session, or another session voids or rejects it. The model cannot call the skill: it has `disable-model-invocation: true`, and a `PreToolUse` deny on the `Skill` tool covers the case where a message only mentions the command. No answer to a question menu is an approval. Decision record: [ADR-0002](docs/adr/0002-typed-command-approvals.md).
+
+State lives in `${CLAUDE_PLUGIN_DATA}` (`approvals/` and `approvals.log`).
+
+### Residuals (slice 1)
+
+- Keystroke injection into the agent's own terminal is accepted by the repository owner (ADR-0002). Rule C denies the plain command forms only. To close the path, run Claude Code outside a multiplexer or terminal remote control that the agent's shell can reach. Every grant is shown on your screen and logged in `approvals.log`.
+- macOS is open. Process binding reads `/proc`. Without it the plugin cannot prove the process identity, so it fails closed: every ready and re-run is denied there until the macOS spawn chain is proved on a macOS host. Proved on Linux: the spawn chain, the same pair for recorder and gate, and another pair for a nested process (`test/plugin/procbind.test.js`, and the probe in `docs/verification/claude-code-payloads.md`).
+- Not proved live: that a `claude -p --resume` run and a nested session started through `node` compute another pair than the agent (shown with real processes and stubs, not with a second Claude Code), and that a subagent's gate computes the parent's pair (by construction, not observed).
+- The record files are on the same disk as the model. A forged record is a backstop case only: the Bash gate denies text that names the data folder, and an edit gate protects the plugin and data folders. A script that builds the path at run time escapes both.
+- The command parser is a backstop. A wrapper it does not model, a variable-built command name, a script that calls `gh` or the API itself, and the GitHub MCP tools are not seen.
+- The rules apply to every repository the command targets. The opt-in guarded-repository state, the budget rule B, the recorded reviewer verdict, the merge gate, the `git push` rules, the dispatch and throwaway-push rules and `allowed_labels` are not in slice 1. A merge call through `gh api` is denied because it is not on the allow list, while `gh pr merge` and `git push` are not gated yet. A label add or remove through `gh api` (REST) is allowed for every label, because `allowed_labels` is not built yet. A repository whose workflows run on `pull_request: labeled` stays exposed to a full run started by an agent label. The GraphQL label mutations are denied.
+- A guarded command (`gh pr ready`, `gh pr update-branch`, `gh run rerun` and the REST and GraphQL forms) that can run more than once from one check is denied with `E-repeat`, because one approval covers one execution. That covers `for`, `while`, `until` and `select` loops, function bodies, `watch`, `xargs`, `parallel`, `repeat` and `find -exec`. A single backgrounded command runs once and is allowed. Run the command once, as its own command.
+- A gh alias that a person defines by editing the gh config file, not through `gh alias set`, is not seen. A host name in a different letter case in a `curl` or `wget` URL to `api.github.com` is not matched. Both are listed here as accepted residuals.
+- Nothing stops a person from approving something unwise. The block reason shows what was approved.
 
 ## License
 

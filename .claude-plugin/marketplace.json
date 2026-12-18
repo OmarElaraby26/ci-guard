@@ -1,0 +1,11 @@
+{
+  "name": "ci-guard",
+  "owner": { "name": "OmarElaraby26" },
+  "plugins": [
+    {
+      "name": "ci-guard",
+      "source": "./plugin",
+      "description": "Claude Code guard for CI usage: draft-only pull requests, and a typed approval before marking ready or re-running"
+    }
+  ]
+}
