@@ -29,7 +29,7 @@ category: security
 
 ## Decision
 
-Chosen: parse a known literal source and deny the rest (rule `E-stdin`). Design section 10.3 "Stdin" holds the exact rule. `source` and `.` of a script file and `sh script.sh` are a different class (file content, not stdin), so they stay README residuals. `/dev/stdin` and a process substitution as the script count as stdin.
+Chosen: parse a known literal source and deny the rest (rule `E-stdin`). Design section 10.3 "Stdin" holds the exact rule. `source` and `.` of a script file and `sh script.sh` are a different class (file content, not stdin), so they stay README residuals. `/dev/stdin` and a process substitution as the script count as stdin. Review of PR 26 widened the fail-closed side without changing the choice: an escape outside the set that all shells read alike makes a text unknown, a script path is normalised and any other descriptor path is unknown, `exec` redirects set the stdin of later shells, and `>(...)` and `coproc` shells get an unknown source.
 
 ## Consequences
 

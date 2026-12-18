@@ -25,7 +25,6 @@
 
 const MAX_DEPTH = 6;
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'rbash', 'csh', 'tcsh', 'fish']);
-const STDIN_PATHS = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0']);
 const RESERVED = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}', 'time', 'case', 'esac']);
 const LOOP_OPEN = new Set(['while', 'until']);
 const LOOP_HEADER = new Set(['for', 'select']);
@@ -123,13 +122,17 @@ const ctxDesc = (st, own) => {
 };
 
 const ESC = { n: '\n', t: '\t', r: '\r', '\\': '\\', a: '\x07', b: '\b', f: '\f', v: '\v', '"': '"', "'": "'" };
-const ESC_RE = /\\(?:0[0-7]{0,3}|x[0-9a-fA-F]{1,2}|.)/g;
+// Decodes the backslash escapes that every shell reads the same way. Octal (`\NNN`, `\0NNN`),
+// `\x`, `\u`, `\U`, `\c` and the rest differ between bash, dash and busybox, so a text that
+// holds one is not a literal the gate can read: the result is null (fail closed).
 function unescape(s) {
-  return s.replace(ESC_RE, (m) => {
-    if (m[1] === 'x') return String.fromCharCode(parseInt(m.slice(2), 16));
-    if (m[1] === '0') return String.fromCharCode(parseInt(m.slice(2) || '0', 8));
-    return ESC[m[1]] ?? m;
+  let bad = false;
+  const r = s.replace(/\\([\s\S]?)/g, (m, c) => {
+    if (Object.hasOwn(ESC, c)) return ESC[c];
+    bad = true;
+    return m;
   });
+  return bad ? null : r;
 }
 // What `printf FORMAT ARGS` writes, or null for a conversion other than %s, %b and %%.
 function printfText(fmt, args) {
@@ -139,17 +142,19 @@ function printfText(fmt, args) {
     let used = false;
     for (let i = 0; i < fmt.length; i++) {
       if (fmt[i] === '\\') {
-        const m = /^\\(?:0[0-7]{0,3}|x[0-9a-fA-F]{1,2}|.)/.exec(fmt.slice(i));
-        if (!m) break;
-        res += unescape(m[0]);
-        i += m[0].length - 1;
+        const e = unescape(fmt.slice(i, i + 2));
+        if (e === null) return null;
+        res += e;
+        i++;
       } else if (fmt[i] === '%') {
         const k = fmt[++i];
         if (k === '%') res += '%';
         else if (k === 's' || k === 'b') {
           used = true;
           const a = args[ai++] ?? '';
-          res += k === 'b' ? unescape(a) : a;
+          const t = k === 'b' ? unescape(a) : a;
+          if (t === null) return null;
+          res += t;
         } else return null;
       } else res += fmt[i];
     }
@@ -170,14 +175,12 @@ function outputDesc(cmd, own) {
   if (cmd.dyn.some(Boolean)) return DYN;
   if (name === 'echo') {
     let j = 0;
-    let esc = false;
-    while (j < a.length && /^-[neE]+$/.test(a[j])) {
-      esc ||= a[j].includes('e');
-      j++;
-    }
+    while (j < a.length && /^-[neE]+$/.test(a[j])) j++;
     const raw = `${a.slice(j).join(' ')}\n`;
     // `echo -e` and the `echo` of a dash `sh` read backslash escapes, so parse both readings
-    return textDesc(...new Set(raw.includes('\\') || esc ? [raw, unescape(raw)] : [raw]));
+    if (!raw.includes('\\')) return textDesc(raw);
+    const decoded = unescape(raw);
+    return decoded === null ? DYN : textDesc(...new Set([raw, decoded]));
   }
   if (name === 'printf') {
     const j = a[0] === '--' ? 1 : 0;
@@ -550,6 +553,21 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
         i = e + 1;
         continue;
       }
+      if (c === '>' && text[i + 1] === '(') {
+        // `>(cmd)` reads what the outer command writes, which the gate cannot see
+        const e = matching(i + 2, '(', ')');
+        if (e < 0) {
+          out.unreadable = true;
+          i = n;
+          continue;
+        }
+        parse(text.slice(i + 2, e), depth + 1, out, inRepeat || pendingRepeat(st, words), DYN);
+        const w = startWord();
+        w.dyn = true;
+        w.s += '/dev/fd/ps';
+        i = e + 1;
+        continue;
+      }
       const dup = c === '<' && text[i + 1] === '&';
       i++;
       if (text[i] === '>' || text[i] === '&' || text[i] === '|') i++;
@@ -572,6 +590,17 @@ function isAssign(w) {
 
 function finish(words, depth, out, inRepeat, st) {
   const env = {};
+  // `coproc [NAME] command` runs the command with a pipe from the parent, which the gate does
+  // not see, so the command gets an unknown stdin.
+  {
+    let c0 = 0;
+    while (c0 < words.length && isAssign(words[c0])) c0++;
+    if (words[c0]?.s === 'coproc') {
+      words = words.filter((_, idx) => idx !== c0);
+      if (words[c0 + 1]?.s === '{') words = words.filter((_, idx) => idx !== c0);
+      st.own = DYN;
+    }
+  }
   let k = 0;
   for (;;) {
     while (k < words.length && isAssign(words[k])) {
@@ -623,12 +652,14 @@ function finish(words, depth, out, inRepeat, st) {
   let repeat = inRepeat || repeating(st.stack);
   // xargs and parallel run their command with stdin from /dev/null
   let noStdin = false;
+  let sawExec = false;
   // unwrap wrapper commands
   for (let guard = 0; guard < 8 && words.length; guard++) {
     const name = basename(words[0].s);
     if (!PLAIN_WRAPPERS.has(name)) break;
     if (REPEAT_WRAPPERS.has(name)) repeat = true;
     if (name === 'xargs' || name === 'parallel') noStdin = true;
+    if (name === 'exec') sawExec = true;
     let j = 1;
     if (name === 'env') {
       while (j < words.length && (words[j].s.startsWith('-') || isAssign(words[j]))) {
@@ -661,6 +692,8 @@ function finish(words, depth, out, inRepeat, st) {
       return null;
     }
   }
+  // `exec <<< text` with no command changes the stdin of this shell for every later command
+  if (!words.length && sawExec && st.own) st.inherited = st.own;
   // `busybox sh` is a shell
   if (words.length > 1 && basename(words[0].s) === 'busybox' && SHELLS.has(basename(words[1].s))) words = words.slice(1);
   if (!words.length) return null;
@@ -682,7 +715,8 @@ function finish(words, depth, out, inRepeat, st) {
     register(st, own, (d) => parse(cmd.argv.slice(1).join(' '), depth + 1, out, repeat, live(d) ? d : null));
     if (cmd.dyn.some(Boolean)) register(st, own, (d) => live(d) && (cmd.stdinDyn ??= 'sink'));
   } else if (name === 'source' || name === '.') {
-    if (cmd.argv.length > 1) scriptSource(cmd, 1, words[1], own, st, depth, out);
+    const sx = cmd.argv[1] === '--' ? 2 : 1;
+    if (cmd.argv.length > sx) scriptSource(cmd, sx, words[sx], own, st, depth, out);
     if (cmd.dyn.slice(1).some(Boolean)) register(st, own, (d) => live(d) && (cmd.stdinDyn ??= 'sink'));
   } else if (name === 'find' && depth <= MAX_DEPTH) {
     // `find -exec CMD ... ;` runs CMD once per match
@@ -724,5 +758,30 @@ function feedShell(cmd, d, depth, out) {
 // `sh /dev/stdin`, `. /dev/stdin`, and a script that is a process substitution.
 function scriptSource(cmd, idx, word, own, st, depth, out) {
   if (word.ps) register(st, null, () => feedShell(cmd, resolveDesc(word.ps), depth, out));
-  else if (!word.dyn && STDIN_PATHS.has(word.s)) register(st, own, (d) => feedShell(cmd, d, depth, out));
+  else {
+    const kind = descriptorPath(word);
+    if (kind === 'stdin') register(st, own, (d) => feedShell(cmd, d, depth, out));
+    else if (kind === 'other') register(st, null, () => feedShell(cmd, DYN, depth, out));
+  }
+}
+
+// A script path that names a descriptor: 'stdin' for fd 0, 'other' for any other descriptor or
+// any path the gate cannot resolve under /dev or /proc. The path is normalised first
+// (`/dev//stdin`, `/dev/./stdin`, `/proc/self/fd/../fd/0`).
+function descriptorPath(word) {
+  if (!word.s.startsWith('/')) return null;
+  const p = normalizePath(word.s);
+  if (word.dyn) return /^\/(dev|proc)(\/|$)/.test(p) ? 'other' : null;
+  if (p === '/dev/stdin' || /^\/(dev|proc\/[^/]+)\/fd\/0+$/.test(p)) return 'stdin';
+  if (/^\/dev\/(fd\/|tty|pts\/|std)/.test(p) || /^\/proc\//.test(p)) return 'other';
+  return null;
+}
+function normalizePath(p) {
+  const out = [];
+  for (const seg of p.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') out.pop();
+    else out.push(seg);
+  }
+  return `/${out.join('/')}`;
 }
