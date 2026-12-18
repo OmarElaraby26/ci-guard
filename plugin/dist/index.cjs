@@ -209,8 +209,7 @@ function scanClose(text, start, open, close, caseAware) {
   let d = 1;
   let j = start;
   let cmdStart = true;
-  let caseDepth = 0;
-  let patStart = false;
+  const cases = [];
   while (j < n) {
     const ch = text[j];
     if (ch === "\\") {
@@ -226,29 +225,32 @@ function scanClose(text, start, open, close, caseAware) {
       while (j < n && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
       j++;
       cmdStart = false;
+    } else if (aware && ch === "`") {
+      j = text.indexOf("`", j + 1);
+      if (j < 0) return -1;
+      j++;
+      cmdStart = false;
     } else if (aware && ch === "#" && (j === start || /[\s;&|()]/.test(text[j - 1]))) {
       const e = text.indexOf("\n", j);
       j = e < 0 ? n : e;
-    } else if (aware && /[A-Za-z]/.test(ch) && (j === start || /[\s;&|()]/.test(text[j - 1]))) {
+    } else if (aware && /[A-Za-z]/.test(ch) && (j === start || /[\s;&|(){]/.test(text[j - 1]))) {
       const w = /^[A-Za-z]+/.exec(text.slice(j, j + 16))[0];
-      if (cmdStart && w === "case") caseDepth++;
-      else if (cmdStart && w === "esac" && caseDepth > 0) caseDepth--;
-      patStart = caseDepth > 0 && w === "in" && !cmdStart;
+      if (cmdStart && w === "case") cases.push(d);
+      else if (cmdStart && w === "esac" && cases.length) cases.pop();
       cmdStart = CMD_WORDS.has(w);
       j += w.length;
     } else {
       if (ch === open) {
-        if (aware && caseDepth > 0 && patStart) patStart = false;
-        else d++;
+        d++;
         cmdStart = true;
       } else if (ch === close) {
-        if (aware && caseDepth > 0) patStart = false;
-        else if (--d === 0) return j;
-        cmdStart = true;
-      } else if (ch === ";" || ch === "&" || ch === "|" || ch === "\n") {
-        cmdStart = true;
-        if (ch === ";" && text[j - 1] === ";") patStart = caseDepth > 0;
-      } else if (ch !== " " && ch !== "	") cmdStart = false;
+        if (aware && cases.length && cases[cases.length - 1] === d) cmdStart = true;
+        else {
+          if (--d === 0) return j;
+          cmdStart = true;
+        }
+      } else if (ch === ";" || ch === "&" || ch === "|" || ch === "\n" || ch === "{" || ch === "!") cmdStart = true;
+      else if (ch !== " " && ch !== "	") cmdStart = false;
       j++;
     }
   }

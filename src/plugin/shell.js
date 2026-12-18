@@ -229,9 +229,11 @@ function scanSubstitutions(body, onInner) {
 }
 
 // Index of the closer that matches an opener just before `start`, or -1. For `(` it skips
-// quotes and escapes. With `caseAware` it also skips comments and the `)` that ends a `case`
-// pattern: `case` and `esac` count only as words at the start of a command, outside quotes,
-// escapes and comments.
+// quotes, escapes and backticks. With `caseAware` it also skips comments and the `)` that ends a
+// `case` pattern. `case` and `esac` count only as words at the start of a command, outside
+// quotes, escapes and comments. Each open `case` remembers the paren depth where it began, and
+// a `)` ends a pattern only at that depth: a `)` that closes `$(...)`, `$((...))`, `(...)` or
+// a pattern written `(x)` inside the case is an ordinary closer.
 const CMD_WORDS = new Set(['then', 'do', 'else', 'elif', 'while', 'until', 'if', 'time']);
 function scanClose(text, start, open, close, caseAware) {
   const n = text.length;
@@ -239,8 +241,7 @@ function scanClose(text, start, open, close, caseAware) {
   let d = 1;
   let j = start;
   let cmdStart = true;
-  let caseDepth = 0;
-  let patStart = false;
+  const cases = []; // paren depth of each open case
   while (j < n) {
     const ch = text[j];
     if (ch === '\\') {
@@ -256,30 +257,32 @@ function scanClose(text, start, open, close, caseAware) {
       while (j < n && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
       j++;
       cmdStart = false;
+    } else if (aware && ch === '`') {
+      j = text.indexOf('`', j + 1);
+      if (j < 0) return -1;
+      j++;
+      cmdStart = false;
     } else if (aware && ch === '#' && (j === start || /[\s;&|()]/.test(text[j - 1]))) {
       const e = text.indexOf('\n', j);
       j = e < 0 ? n : e;
-    } else if (aware && /[A-Za-z]/.test(ch) && (j === start || /[\s;&|()]/.test(text[j - 1]))) {
+    } else if (aware && /[A-Za-z]/.test(ch) && (j === start || /[\s;&|(){]/.test(text[j - 1]))) {
       const w = /^[A-Za-z]+/.exec(text.slice(j, j + 16))[0];
-      if (cmdStart && w === 'case') caseDepth++;
-      else if (cmdStart && w === 'esac' && caseDepth > 0) caseDepth--;
-      patStart = caseDepth > 0 && w === 'in' && !cmdStart;
+      if (cmdStart && w === 'case') cases.push(d);
+      else if (cmdStart && w === 'esac' && cases.length) cases.pop();
       cmdStart = CMD_WORDS.has(w);
       j += w.length;
     } else {
       if (ch === open) {
-        // the `(` of a pattern written `(x)` is skipped together with its `)`
-        if (aware && caseDepth > 0 && patStart) patStart = false;
-        else d++;
+        d++;
         cmdStart = true;
       } else if (ch === close) {
-        if (aware && caseDepth > 0) patStart = false;
-        else if (--d === 0) return j;
-        cmdStart = true;
-      } else if (ch === ';' || ch === '&' || ch === '|' || ch === '\n') {
-        cmdStart = true;
-        if (ch === ';' && text[j - 1] === ';') patStart = caseDepth > 0;
-      } else if (ch !== ' ' && ch !== '\t') cmdStart = false;
+        if (aware && cases.length && cases[cases.length - 1] === d) cmdStart = true; // pattern end
+        else {
+          if (--d === 0) return j;
+          cmdStart = true;
+        }
+      } else if (ch === ';' || ch === '&' || ch === '|' || ch === '\n' || ch === '{' || ch === '!') cmdStart = true;
+      else if (ch !== ' ' && ch !== '\t') cmdStart = false;
       j++;
     }
   }

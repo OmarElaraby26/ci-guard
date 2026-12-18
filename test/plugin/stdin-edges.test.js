@@ -235,6 +235,30 @@ test('R5: case and esac count only as shell words, so a substitution is still fo
   await needs(`echo $(case x in x) echo 1); ${READY}`, 'ready');
 });
 
+test('R6: a nested paren in a case does not end the substitution early', async () => {
+  const bodies = [
+    'case $(uname) in Linux) READY;; esac',
+    'case $((1)) in a) READY;; esac',
+    '{ case a in a) READY;; esac; }',
+    '! case a in a) READY;; esac',
+    'case $(echo a) in (a) READY;; esac',
+    'case a in a) echo $((1)); READY;; esac',
+    'case a in a) (echo b; READY);; esac',
+    'case `uname` in Linux) READY;; esac',
+  ];
+  for (const b of bodies) {
+    const body = b.replaceAll('READY', READY);
+    const forms = [`cat <(${body})`, `diff f <(${body})`, `cat < <(${body})`];
+    // a command word built by an expansion under `>(...)` has an unknown stdin, a known over-deny
+    if (!/[$`]/.test(body.split(' in ')[0])) forms.push(`echo hi | tee >(${body})`);
+    for (const c of forms) {
+      await needs(c, 'ready');
+    }
+  }
+  await needs(`cat <(case $(uname) in Linux) ${READY};; esac); ${READY}`, 'ready', 'ready');
+  await passes('cat <(case $(uname) in Linux) echo a;; esac)');
+});
+
 test('the common agent commands that pipe, redirect or substitute are not denied', async () => {
   for (const c of [
     'git log --oneline | less',
