@@ -32,13 +32,29 @@ var import_node_path3 = require("node:path");
 var MAX_DEPTH = 6;
 var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
 var RESERVED = /* @__PURE__ */ new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "time", "case", "esac"]);
-var PLAIN_WRAPPERS = /* @__PURE__ */ new Set(["command", "builtin", "exec", "nohup", "setsid", "sudo", "doas", "nice", "ionice", "stdbuf", "timeout", "env", "xargs", "watch"]);
-var STRING_RUNNERS = /* @__PURE__ */ new Set(["tmux", "script", "screen", "watch", "xargs", "ssh", "su", "flock"]);
+var LOOP_OPEN = /* @__PURE__ */ new Set(["while", "until"]);
+var LOOP_HEADER = /* @__PURE__ */ new Set(["for", "select"]);
+var PLAIN_WRAPPERS = /* @__PURE__ */ new Set(["command", "builtin", "exec", "nohup", "setsid", "sudo", "doas", "nice", "ionice", "stdbuf", "timeout", "env", "xargs", "watch", "parallel", "repeat"]);
+var REPEAT_WRAPPERS = /* @__PURE__ */ new Set(["xargs", "watch", "parallel", "repeat"]);
+var STRING_RUNNERS = /* @__PURE__ */ new Set(["tmux", "script", "screen", "watch", "xargs", "parallel", "ssh", "su", "flock"]);
+var FIND_EXEC = /* @__PURE__ */ new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+var repeating = (stack) => stack.some((k) => k !== "grp");
+function pendingRepeat(st, words) {
+  const stack = st.stack.slice();
+  for (const w of words) {
+    if (isAssign(w)) continue;
+    if (LOOP_OPEN.has(w.s) || LOOP_HEADER.has(w.s)) stack.push("loop");
+    else if (w.s === "done" || w.s === "}") stack.pop();
+    else if (w.s === "{") stack.push(st.fnPending ? "fn" : "grp");
+    else if (!RESERVED.has(w.s)) break;
+  }
+  return repeating(stack);
+}
 function basename(p) {
   const s = String(p);
   return s.slice(s.lastIndexOf("/") + 1);
 }
-function parse(text, depth = 0, out = { commands: [], unreadable: false }) {
+function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRepeat = false) {
   if (depth > MAX_DEPTH) {
     out.unreadable = true;
     return out;
@@ -49,6 +65,7 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }) {
   let cur = null;
   let skipNext = false;
   let heredocs = [];
+  const st = { stack: [], fnPending: false };
   const startWord = () => cur ??= { s: "", dyn: false };
   const endWord = () => {
     if (!cur) return;
@@ -58,7 +75,7 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }) {
   };
   const endCmd = () => {
     endWord();
-    if (words.length) finish(words, depth, out);
+    if (words.length) finish(words, depth, out, inRepeat, st);
     words = [];
   };
   const matching = (start, open, close) => {
@@ -84,7 +101,7 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }) {
     return -1;
   };
   const sub = (inner) => {
-    parse(inner, depth + 1, out);
+    parse(inner, depth + 1, out, inRepeat || pendingRepeat(st, words));
   };
   while (i < n) {
     const c = text[i];
@@ -229,6 +246,7 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }) {
       continue;
     }
     if (c === ";" || c === "&" || c === "|" || c === "(" || c === ")") {
+      if (c === "(" && (cur || words.length) && /^\s*\)/.test(text.slice(i + 1))) st.fnPending = true;
       if (c === "&" && text[i + 1] === ">") {
         endWord();
         skipNext = true;
@@ -279,7 +297,7 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }) {
 function isAssign(w) {
   return /^[A-Za-z_][A-Za-z0-9_]*=/.test(w.s);
 }
-function finish(words, depth, out) {
+function finish(words, depth, out, inRepeat, st) {
   const env = {};
   let k = 0;
   for (; ; ) {
@@ -288,15 +306,38 @@ function finish(words, depth, out) {
       env[words[k].s.slice(0, eq)] = { value: words[k].s.slice(eq + 1), dyn: words[k].dyn };
       k++;
     }
-    while (k < words.length && RESERVED.has(words[k].s)) k++;
+    while (k < words.length && RESERVED.has(words[k].s)) {
+      const w = words[k].s;
+      if (LOOP_OPEN.has(w)) st.stack.push("loop");
+      else if (w === "done" || w === "}") st.stack.pop();
+      else if (w === "{") {
+        st.stack.push(st.fnPending ? "fn" : "grp");
+        st.fnPending = false;
+      }
+      k++;
+    }
     if (k < words.length && isAssign(words[k])) continue;
     break;
   }
   words = words.slice(k);
   if (!words.length) return;
+  if (LOOP_HEADER.has(words[0].s)) {
+    st.stack.push("loop");
+    return;
+  }
+  if (words[0].s === "function") {
+    const b = words.findIndex((w) => w.s === "{");
+    if (b >= 0) {
+      st.stack.push("fn");
+      words = words.slice(b + 1);
+    } else st.fnPending = true;
+    if (!words.length || b < 0) return;
+  }
+  let repeat = inRepeat || repeating(st.stack);
   for (let guard = 0; guard < 8 && words.length; guard++) {
     const name2 = basename(words[0].s);
     if (!PLAIN_WRAPPERS.has(name2)) break;
+    if (REPEAT_WRAPPERS.has(name2)) repeat = true;
     let j = 1;
     if (name2 === "env") {
       while (j < words.length && (words[j].s.startsWith("-") || isAssign(words[j]))) {
@@ -313,29 +354,44 @@ function finish(words, depth, out) {
       while (j < words.length && words[j].s.startsWith("-")) j += /^-[nc]$/.test(words[j].s) ? 2 : 1;
     } else if (name2 === "sudo" || name2 === "doas") {
       while (j < words.length && words[j].s.startsWith("-")) j += /^-[ughpCTRD]$/.test(words[j].s) ? 2 : 1;
-    } else if (name2 === "xargs" || name2 === "watch" || name2 === "stdbuf" || name2 === "setsid") {
-      while (j < words.length && words[j].s.startsWith("-")) j += /^-[nILPdEsa]$/.test(words[j].s) ? 2 : 1;
+    } else if (name2 === "repeat") {
+      j++;
+    } else if (name2 === "xargs" || name2 === "watch" || name2 === "parallel" || name2 === "stdbuf" || name2 === "setsid") {
+      while (j < words.length && words[j].s.startsWith("-")) j += /^-[nILPdEsajJ]$/.test(words[j].s) ? 2 : 1;
     } else {
       while (j < words.length && words[j].s.startsWith("-") && name2 !== "command" && name2 !== "builtin") j++;
       if (name2 === "command" || name2 === "builtin") while (j < words.length && /^-[pvV]$/.test(words[j].s)) j++;
     }
     words = words.slice(j);
+    if (name2 === "watch" && words.length) {
+      parse(words.map((w) => w.s).join(" "), depth + 1, out, true);
+      return;
+    }
   }
   if (!words.length) return;
-  const cmd = { argv: words.map((w) => w.s), dyn: words.map((w) => w.dyn), env };
+  const cmd = { argv: words.map((w) => w.s), dyn: words.map((w) => w.dyn), env, repeat };
   out.commands.push(cmd);
   const name = basename(cmd.argv[0]);
   if (SHELLS.has(name)) {
     const ci = cmd.argv.findIndex((a, idx) => idx > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
-    if (ci > 0 && cmd.argv[ci + 1] !== void 0) parse(cmd.argv[ci + 1], depth + 1, out);
+    if (ci > 0 && cmd.argv[ci + 1] !== void 0) parse(cmd.argv[ci + 1], depth + 1, out, repeat);
   } else if (name === "eval") {
-    parse(cmd.argv.slice(1).join(" "), depth + 1, out);
+    parse(cmd.argv.slice(1).join(" "), depth + 1, out, repeat);
+  } else if (name === "find" && depth <= MAX_DEPTH) {
+    for (let x = 1; x < words.length; x++) {
+      if (!FIND_EXEC.has(words[x].s)) continue;
+      let e = x + 1;
+      while (e < words.length && words[e].s !== ";" && words[e].s !== "+") e++;
+      if (e > x + 1) finish(words.slice(x + 1, e), depth + 1, out, true, { stack: [], fnPending: false });
+      x = e;
+    }
   }
   if (STRING_RUNNERS.has(name) || name === "npx" || name === "pnpm" || name === "bunx" || name === "yarn") {
     const rest = cmd.argv.slice(1);
+    const inner = repeat || REPEAT_WRAPPERS.has(name);
     if (rest.length) {
-      parse(rest.join(" "), depth + 1, out);
-      for (const a of rest) if (/\s/.test(a)) parse(a, depth + 1, out);
+      parse(rest.join(" "), depth + 1, out, inner);
+      for (const a of rest) if (/\s/.test(a)) parse(a, depth + 1, out, inner);
     }
   }
 }
@@ -550,6 +606,14 @@ var API_VALUE = /* @__PURE__ */ new Set(["-X", "--method", "-f", "--raw-field", 
 var RERUN_VALUE = /* @__PURE__ */ new Set(["-j", "--job", "-R", "--repo"]);
 var REPO_VALUE = /* @__PURE__ */ new Set(["-R", "--repo"]);
 var deny = (code, reason) => ({ code, reason });
+var GH_ALIASES = { pr: { new: "create", ls: "list" }, run: { ls: "list" } };
+var canonicalVerb = (group, verb) => GH_ALIASES[group]?.[verb] ?? verb;
+var HELP_VALUE_FLAGS = {
+  "pr create": PR_CREATE_VALUE,
+  "pr ready": REPO_VALUE,
+  "pr update-branch": REPO_VALUE,
+  "run rerun": RERUN_VALUE
+};
 async function analyze(commands, ctx) {
   const out = { denies: [], needs: [] };
   let cwd = ctx.cwd;
@@ -560,12 +624,21 @@ async function analyze(commands, ctx) {
       continue;
     }
     const c = { ...ctx, cwd };
+    const needsBefore = out.needs.length;
     try {
       if (name === "gh") await ghCommand(cmd, c, out);
       else if (name === "curl" || name === "wget") curlCommand(cmd, out);
       else claudeAndInjection(cmd, name, out);
     } catch (e) {
       out.denies.push(deny("ERR", `ci-guard could not evaluate this command (${e.message}). Failing closed.`));
+    }
+    if (cmd.repeat && out.needs.length > needsBefore) {
+      const gated = out.needs.splice(needsBefore);
+      for (const n of gated) {
+        out.denies.push(
+          deny("E-repeat", `ci-guard: \`${n.action}\` needs a single-use approval and may not run in a loop, a function, or under watch, xargs, parallel, repeat or find -exec. Run it once, as its own command.`)
+        );
+      }
     }
   }
   return out;
@@ -630,7 +703,10 @@ async function ghCommand(cmd, ctx, out) {
   const args = cmd.argv.slice(1);
   const dyn = cmd.dyn.slice(1);
   const head = splitArgs(args, dyn, /* @__PURE__ */ new Set([...REPO_VALUE, "--hostname"]));
-  const [group, verb] = [head.pos[0]?.v, head.pos[1]?.v];
+  const group = head.pos[0]?.v;
+  const verb = canonicalVerb(group, head.pos[1]?.v);
+  const valueFlags = HELP_VALUE_FLAGS[`${group} ${verb}`] ?? (group === "api" ? API_VALUE : null);
+  if (valueFlags && showsHelp(args, dyn, group === "api" ? 1 : 2, valueFlags)) return;
   if (group === "alias" && ["set", "import", "delete"].includes(verb)) {
     out.denies.push(deny("D-alias", "ci-guard: `gh alias` changes are denied, because an alias can hide a guarded command."));
     return;
@@ -640,6 +716,23 @@ async function ghCommand(cmd, ctx, out) {
   if (group === "pr" && verb === "update-branch") return prUpdateBranch(args, dyn, cmd, ctx, out);
   if (group === "run" && verb === "rerun") return runRerun(args, dyn, cmd, ctx, out);
   if (group === "api") return ghApiCall(args, dyn, cmd, ctx, out);
+}
+function showsHelp(args, dyn, skip, valueFlags) {
+  const before = /* @__PURE__ */ new Set([...valueFlags, "--hostname"]);
+  let seen = 0;
+  const rest = [];
+  const restDyn = [];
+  for (let i = 0; i < args.length; i++) {
+    if (seen < skip) {
+      if (!args[i].startsWith("-")) seen++;
+      else if (before.has(args[i])) i++;
+      continue;
+    }
+    rest.push(args[i]);
+    restDyn.push(dyn[i]);
+  }
+  const { flags } = splitArgs(rest, restDyn, valueFlags);
+  return flags.some((f) => !f.dyn && f.value === null && (f.name === "--help" || f.name === "-h"));
 }
 function repoFrom(flags, cmd, ctx) {
   const f = flagValue(flags, "-R", "--repo");
@@ -785,6 +878,11 @@ async function ghApiCall(args, dyn, cmd, ctx, out) {
     }
     return;
   }
+  if (method === "PATCH" && /^(pulls|issues)\/\d+$/.test(rest)) {
+    const keys = await bodyKeys(fields, input, ctx);
+    if (keys && keys.length > 0 && keys.every((k) => k === "title" || k === "body")) return;
+    return allowDeny("only title and body may change, and the request body must be readable");
+  }
   if (body === null) return allowDeny("the request body cannot be read");
   let g;
   if (method === "POST" && (g = /^actions\/runs\/(\d+)\/(rerun|rerun-failed-jobs)$/.exec(rest))) {
@@ -799,11 +897,6 @@ async function ghApiCall(args, dyn, cmd, ctx, out) {
     }
     out.needs.push({ action: "rerun", repo, runId: String(j.run_id) });
     return;
-  }
-  if (method === "PATCH" && /^(pulls|issues)\/\d+$/.test(rest)) {
-    const keys = await bodyKeys(fields, input, ctx);
-    if (keys && keys.length > 0 && keys.every((k) => k === "title" || k === "body")) return;
-    return allowDeny("only title and body may change");
   }
   if (method === "POST" && /^issues\/\d+\/labels$/.test(rest)) return;
   if (method === "DELETE" && /^issues\/\d+\/labels\/[^/]+$/.test(rest)) return;

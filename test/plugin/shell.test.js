@@ -49,3 +49,26 @@ test('comments are ignored, depth is bounded', () => {
   assert.equal(parse(s).unreadable, true);
   assert.equal(parse("echo 'unterminated").unreadable, true);
 });
+
+const repeatOf = (c, name) => parse(c).commands.filter((x) => x.argv[0] === name).map((x) => x.repeat);
+
+test('marks commands that can run more than once from one check', () => {
+  assert.deepEqual(repeatOf('while true; do tgt 1; done', 'tgt'), [true]);
+  assert.deepEqual(repeatOf('until tgt 1; do sleep 1; done', 'tgt'), [true]);
+  assert.deepEqual(repeatOf('for i in 1 2; do tgt 1; done', 'tgt'), [true]);
+  assert.deepEqual(repeatOf('for i in 1 2\ndo\n tgt 1\ndone', 'tgt'), [true]);
+  assert.deepEqual(repeatOf('select x in a; do tgt 1; done', 'tgt'), [true]);
+  assert.deepEqual(repeatOf('while true; do x=$(tgt 1); done', 'tgt'), [true]);
+  assert.deepEqual(repeatOf('watch -n 5 tgt 1', 'tgt'), [true]);
+  assert.deepEqual(repeatOf('watch "tgt 1"', 'tgt'), [true]);
+  assert.deepEqual(repeatOf('echo | xargs tgt 1', 'tgt'), [true]);
+  assert.deepEqual(repeatOf('f() { tgt 1; }; f', 'tgt'), [true]);
+  assert.deepEqual(repeatOf('function f { tgt 1; }', 'tgt'), [true]);
+  assert.deepEqual(repeatOf('find . -exec tgt 1 \\;', 'tgt'), [true]);
+  assert.deepEqual(repeatOf("bash -c 'while true; do tgt 1; done'", 'tgt'), [true]);
+});
+
+test('does not mark commands before, after or beside a loop, or in a plain group', () => {
+  assert.deepEqual(repeatOf('tgt 1; while true; do :; done; tgt 2', 'tgt'), [false, false]);
+  assert.deepEqual(repeatOf('{ tgt 1; }; if true; then tgt 2; fi; tgt 3 &', 'tgt'), [false, false, false]);
+});

@@ -35,6 +35,19 @@ category: tech-stack
 
 Chosen: the in-repo parser, the structural walk, a non-exec `run.sh` that exports its own PID, and a committed esbuild bundle. The existing CI dist check now also covers `plugin/`. This follows the build and CI choices of AgDR-0001.
 
+## Allow-list deviations from the design (recorded after review of PR 20)
+
+The design text of section 10.3 and section 10.5 is updated to match. The rationale for each is in section 10.3, "Slice 1 deviations from the allow list above".
+
+| Deviation | Design said | Slice 1 does | Why |
+|-----------|-------------|--------------|-----|
+| PATCH of a PR or issue | `PATCH .../pulls/{n}` denied | Allowed when the body has only `title` and `body` | No `gh pr edit` in slice 1. Editing text starts no run. Field names are checked, not values |
+| Labels | Denied outside `allowed_labels` | REST add and remove allowed for every label | `allowed_labels` is not built. Open exposure to label-triggered workflows, stated in README and the threat table |
+| `update-branch` | Not listed | Draft passes, ready PR needs the `update` approval | A branch update on a ready PR starts a full run. Same pattern as `ready` |
+| `force-cancel` | Not listed | POST on a numeric run allowed | Saves CI, starts nothing |
+
+Also decided: a built-in `gh` alias is resolved to its canonical verb, and a guarded command that can run more than once from one check is denied (`E-repeat`) instead of being bound to a single execution. Options for the repeat case: deny (chosen), a counted approval (rejected, it makes `rerun` multi-use), or ignore (rejected, it voids the single-use guarantee).
+
 ## Consequences
 
 - Approvals work on Linux only. Elsewhere the pair cannot be read and every ready and re-run is denied.

@@ -23,6 +23,23 @@ const REPO_VALUE = new Set(['-R', '--repo']);
 
 const deny = (code, reason) => ({ code, reason });
 
+// Built-in aliases of gh subcommands, from the ALIASES section of `gh <group> <verb> --help` on
+// gh 2.45.0. Only groups that hold a guarded subcommand are listed. The one alias of a guarded
+// subcommand is `pr new` for `pr create`. Every other guarded subcommand (pr ready, pr
+// update-branch, run rerun, api, alias set, alias import, alias delete) has no alias. An alias
+// is resolved to its canonical verb before the rules run, so a guarded command cannot dodge a
+// rule by its alternative spelling. A test pins this table so a new alias must be added here.
+export const GH_ALIASES = { pr: { new: 'create', ls: 'list' }, run: { ls: 'list' } };
+const canonicalVerb = (group, verb) => GH_ALIASES[group]?.[verb] ?? verb;
+
+// Value-taking flags per guarded command, to tell `--help` from a flag value.
+const HELP_VALUE_FLAGS = {
+  'pr create': PR_CREATE_VALUE,
+  'pr ready': REPO_VALUE,
+  'pr update-branch': REPO_VALUE,
+  'run rerun': RERUN_VALUE,
+};
+
 export async function analyze(commands, ctx) {
   const out = { denies: [], needs: [] };
   let cwd = ctx.cwd;
@@ -33,12 +50,23 @@ export async function analyze(commands, ctx) {
       continue;
     }
     const c = { ...ctx, cwd };
+    const needsBefore = out.needs.length;
     try {
       if (name === 'gh') await ghCommand(cmd, c, out);
       else if (name === 'curl' || name === 'wget') curlCommand(cmd, out);
       else claudeAndInjection(cmd, name, out);
     } catch (e) {
       out.denies.push(deny('ERR', `ci-guard could not evaluate this command (${e.message}). Failing closed.`));
+    }
+    // A typed approval is single use. A command the shell can run more than once from this
+    // one check (a loop body, a function, watch, xargs, find -exec) cannot be bound to it.
+    if (cmd.repeat && out.needs.length > needsBefore) {
+      const gated = out.needs.splice(needsBefore);
+      for (const n of gated) {
+        out.denies.push(
+          deny('E-repeat', `ci-guard: \`${n.action}\` needs a single-use approval and may not run in a loop, a function, or under watch, xargs, parallel, repeat or find -exec. Run it once, as its own command.`),
+        );
+      }
     }
   }
   return out;
@@ -118,7 +146,10 @@ async function ghCommand(cmd, ctx, out) {
   const args = cmd.argv.slice(1);
   const dyn = cmd.dyn.slice(1);
   const head = splitArgs(args, dyn, new Set([...REPO_VALUE, '--hostname']));
-  const [group, verb] = [head.pos[0]?.v, head.pos[1]?.v];
+  const group = head.pos[0]?.v;
+  const verb = canonicalVerb(group, head.pos[1]?.v);
+  const valueFlags = HELP_VALUE_FLAGS[`${group} ${verb}`] ?? (group === 'api' ? API_VALUE : null);
+  if (valueFlags && showsHelp(args, dyn, group === 'api' ? 1 : 2, valueFlags)) return; // prints help, runs nothing
   if (group === 'alias' && ['set', 'import', 'delete'].includes(verb)) {
     out.denies.push(deny('D-alias', 'ci-guard: `gh alias` changes are denied, because an alias can hide a guarded command.'));
     return;
@@ -128,6 +159,27 @@ async function ghCommand(cmd, ctx, out) {
   if (group === 'pr' && verb === 'update-branch') return prUpdateBranch(args, dyn, cmd, ctx, out);
   if (group === 'run' && verb === 'rerun') return runRerun(args, dyn, cmd, ctx, out);
   if (group === 'api') return ghApiCall(args, dyn, cmd, ctx, out);
+}
+
+// `--help` or `-h` as a flag of its own, not the value of another flag. gh prints the help text
+// and runs nothing. The group and verb are skipped by position, so flags before them
+// (`gh -R o/r pr ...`) do not shift the offset.
+function showsHelp(args, dyn, skip, valueFlags) {
+  const before = new Set([...valueFlags, '--hostname']);
+  let seen = 0;
+  const rest = [];
+  const restDyn = [];
+  for (let i = 0; i < args.length; i++) {
+    if (seen < skip) {
+      if (!args[i].startsWith('-')) seen++;
+      else if (before.has(args[i])) i++;
+      continue;
+    }
+    rest.push(args[i]);
+    restDyn.push(dyn[i]);
+  }
+  const { flags } = splitArgs(rest, restDyn, valueFlags);
+  return flags.some((f) => !f.dyn && f.value === null && (f.name === '--help' || f.name === '-h'));
 }
 
 function repoFrom(flags, cmd, ctx) {
@@ -291,6 +343,14 @@ async function ghApiCall(args, dyn, cmd, ctx, out) {
     }
     return;
   }
+  // Editing the title or body of a PR or an issue. Only the field names are checked, never
+  // their values, so `-F body=@file` needs no readable file. With `--input` the JSON must be readable.
+  // Any other key (state, base, ...) is denied.
+  if (method === 'PATCH' && /^(pulls|issues)\/\d+$/.test(rest)) {
+    const keys = await bodyKeys(fields, input, ctx);
+    if (keys && keys.length > 0 && keys.every((k) => k === 'title' || k === 'body')) return;
+    return allowDeny('only title and body may change, and the request body must be readable');
+  }
   if (body === null) return allowDeny('the request body cannot be read');
   let g;
   if (method === 'POST' && (g = /^actions\/runs\/(\d+)\/(rerun|rerun-failed-jobs)$/.exec(rest))) {
@@ -305,12 +365,6 @@ async function ghApiCall(args, dyn, cmd, ctx, out) {
     }
     out.needs.push({ action: 'rerun', repo, runId: String(j.run_id) });
     return;
-  }
-  // Editing the title or body of a PR or an issue. Any other key (state, base, ...) is denied.
-  if (method === 'PATCH' && /^(pulls|issues)\/\d+$/.test(rest)) {
-    const keys = await bodyKeys(fields, input, ctx);
-    if (keys && keys.length > 0 && keys.every((k) => k === 'title' || k === 'body')) return;
-    return allowDeny('only title and body may change');
   }
   // Labels
   if (method === 'POST' && /^issues\/\d+\/labels$/.test(rest)) return;

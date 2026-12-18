@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from '../../src/plugin/shell.js';
-import { analyze } from '../../src/plugin/rules.js';
+import { analyze, GH_ALIASES } from '../../src/plugin/rules.js';
 import { stubCtx } from './helpers.js';
 
 async function run(cmd, ctxOpts) {
@@ -323,4 +323,129 @@ test('D: force-cancel is allowed for POST on a numeric run only', async () => {
   for (const c of ['gh api -X PUT repos/o/r/actions/runs/900/force-cancel', 'gh api -X DELETE repos/o/r/actions/runs/900/force-cancel', 'gh api -X POST repos/o/r/actions/runs/900/force-cancel/x', 'gh api -X POST repos/o/r/actions/runs/abc/force-cancel']) {
     await denied(c, 'D-api');
   }
+});
+
+// ---------------------------------------------------------------- aliases
+
+test('E1: the built-in alias `pr new` follows the same rule as `pr create`', async () => {
+  for (const c of [
+    'gh pr new --title x --body y',
+    'gh pr new -R o/r --title t --body b',
+    'gh pr new',
+    'gh pr new --fill',
+    'gh pr new --draft=false',
+    'gh -R o/r pr new -t x',
+    'bash -c "gh pr new -t x"',
+    'cd /tmp && gh pr new -t x',
+  ]) await denied(c, 'E1');
+  for (const c of ['gh pr new --draft', 'gh pr new -d -t x', 'gh pr new -fd', 'gh pr new --draft=true -t x']) await allowed(c);
+});
+
+test('guarded gh subcommands: the alias table covers every guarded command, and each alias maps to its canonical verb', async () => {
+  // GH_ALIASES comes from the ALIASES section of `gh <group> <verb> --help` (gh 2.45.0).
+  // Guarded commands: pr create, pr ready, pr update-branch, run rerun, api, alias set/import/delete.
+  assert.deepEqual(GH_ALIASES.pr.new, 'create');
+  const guarded = [['pr', 'create'], ['pr', 'ready'], ['pr', 'update-branch'], ['run', 'rerun']];
+  const aliasesOf = (g, v) => Object.entries(GH_ALIASES[g] ?? {}).filter(([, canon]) => canon === v).map(([a]) => a);
+  assert.deepEqual(aliasesOf('pr', 'create'), ['new']);
+  for (const [g, v] of guarded.slice(1)) assert.deepEqual(aliasesOf(g, v), [], `${g} ${v} has no built-in alias; add it to GH_ALIASES and to this test if gh adds one`);
+  // Aliases of unguarded verbs resolve and stay allowed.
+  await allowed('gh pr ls');
+  await allowed('gh run ls');
+});
+
+// ---------------------------------------------------------------- repeat
+
+test('E-repeat: a single-use approval does not cover a command in a loop, a function, or under a repeat wrapper', async () => {
+  const rerun = 'gh run rerun 900 --failed -R o/r';
+  const ready = 'gh pr ready 42';
+  const update = 'gh pr update-branch 43';
+  const rest = 'gh api -X POST repos/o/r/actions/runs/900/rerun';
+  for (const c of [
+    `until false; do ${rerun}; done`,
+    `while true; do ${rerun}; done`,
+    `while true; do ${rerun}; done &`,
+    `(until ${rerun}; do sleep 1; done) &`,
+    `while ${rerun}; do :; done`,
+    `for i in 1 2 3; do ${rerun}; done`,
+    'for i in 1 2 3\ndo\n  ' + rerun + '\ndone',
+    `select x in a b; do ${rerun}; done`,
+    `watch -n 60 ${rerun}`,
+    `watch "${rerun}"`,
+    `echo 900 | xargs -I{} ${rerun}`,
+    `echo 900 | xargs ${rerun}`,
+    `parallel ${rerun} ::: 1 2`,
+    `repeat 3 ${rerun}`,
+    `find . -name x -exec ${rerun} \\;`,
+    `find . -name x -execdir ${rerun} +`,
+    `f() { ${rerun}; }; f; f`,
+    `function f { ${rerun}; }; f`,
+    `bash -c 'while true; do ${rerun}; done'`,
+    `while true; do bash -c "${rerun}"; done`,
+    `while true; do x=$(${rerun}); done`,
+    `while true; do eval "${rerun}"; done`,
+    `while true; do ${ready}; done`,
+    `until false; do ${update}; done`,
+    `watch ${ready}`,
+    `while true; do ${rest}; done`,
+    `while true; do gh run rerun --job 77; done`,
+    `while true; do { ${rerun}; }; done`,
+    `while true; do if true; then ${rerun}; fi; done`,
+  ]) {
+    const r = await run(c);
+    assert.ok(r.codes.includes('E-repeat'), `${c}: expected E-repeat, got ${JSON.stringify(r)}`);
+    assert.deepEqual(r.needs, [], `${c}: a denied command leaves no approval need`);
+  }
+});
+
+test('E-repeat: the same commands outside a repeat construct still need one approval, and unguarded commands in loops pass', async () => {
+  const want = [{ action: 'rerun', repo: 'o/r', runId: '900' }];
+  for (const c of [
+    'gh run rerun 900 -R o/r',
+    'gh run rerun 900 -R o/r &',
+    'sleep 1; gh run rerun 900 -R o/r',
+    'for i in 1 2; do echo $i; done; gh run rerun 900 -R o/r',
+    'while true; do echo x; done\ngh run rerun 900 -R o/r',
+    'f() { echo x; }; f; gh run rerun 900 -R o/r',
+    '{ gh run rerun 900 -R o/r; }',
+    'if true; then gh run rerun 900 -R o/r; fi',
+  ]) {
+    const r = await run(c);
+    assert.deepEqual(r, { codes: [], needs: want }, c);
+  }
+  await allowed('for i in 1 2 3; do gh run cancel $i; done');
+  await allowed('while true; do gh run list; sleep 5; done');
+  await allowed('watch gh run view 900');
+  await allowed('for p in 1 2; do gh pr create --draft -t x; done');
+});
+
+// ---------------------------------------------------------------- help
+
+test('help output of a guarded command is read-only; a help-looking flag value is not', async () => {
+  for (const c of ['gh pr create --help', 'gh pr new -h', 'gh pr ready --help', 'gh run rerun --help', 'gh pr update-branch -h', 'gh api --help', 'gh -R o/r pr create --help', 'gh pr create -t x --help']) await allowed(c);
+  for (const c of ['gh pr create -t --help', 'gh pr create -b -h', 'gh pr new -t --help', 'gh pr create --help=x', 'gh pr create -R --help']) {
+    const r = await run(c);
+    assert.ok(r.codes.length > 0 || r.needs.length > 0, c);
+  }
+  await denied('gh pr create -t --help', 'E1');
+  await denied('gh pr new -b -h', 'E1');
+});
+
+// ---------------------------------------------------------------- allow-list documentation
+
+test('D: renaming a branch is denied', async () => {
+  for (const c of [
+    'gh api -X POST repos/o/r/branches/main/rename -f new_name=trunk',
+    'gh api repos/o/r/branches/feature/rename -f new_name=x',
+    'gh api -X POST repos/o/r/branches/main/rename --input rename.json',
+    'gh api -X POST repos/{owner}/{repo}/branches/main/rename -f new_name=x',
+  ]) await denied(c, 'D-api', { files: { 'rename.json': '{"new_name":"x"}' } });
+});
+
+test('D: a PR or issue edit with -F body=@file reads only the field names, not the file', async () => {
+  await allowed('gh api -X PATCH repos/o/r/pulls/42 -F body=@missing.md');
+  await allowed('gh api -X PATCH repos/o/r/issues/7 -F body=@missing.md -f title=t');
+  // --input needs a readable JSON file
+  await denied('gh api -X PATCH repos/o/r/pulls/42 --input missing.json', 'D-api');
+  await denied('gh api -X PATCH repos/o/r/pulls/42 -F body=@missing.md -f state=closed', 'D-api');
 });

@@ -419,10 +419,10 @@ Each rule is a hook decision. Every exception is an approval record (section 10.
 |----|------|--------|------------------|
 | B | Budget guard | Routine actions (`git push`, `gh pr create`, `gh pr ready`, `gh pr reopen`, merge) at or above `block_pct`. Warns at or above `warn_pct`. Unknown usage: the last reading younger than `plugin_stale_max_age_seconds`, else allow with a warning. | `push-over-budget` |
 | D | No agent write to the default branch, and GitHub writes are default-deny | In a guarded repository: every `gh` write subcommand, REST call with a method other than GET, and GraphQL mutation that is not on the allow list, and every `git push` whose destinations the gate cannot list or that can reach the default branch. Details in "Rule D" below. The gate M merge is the one permitted write to the default branch. This also stops an agent from deleting or changing `.github/ci-guard.json` on the base. | None. The owner writes to the default branch directly. |
-| E1 | PRs open as drafts | `gh pr create` without `--draft` or `-d`. REST `POST .../pulls` without `draft: true`. GraphQL `createPullRequest` without `isDraft: true`. | `create-non-draft` |
-| E2 | Ready only after an approved review on the head | `gh pr ready` (not `--undo`) and GraphQL `markPullRequestReadyForReview`. REST has no ready endpoint, and rule D denies `PATCH .../pulls/{n}`. Allows only when the review signal (10.4) holds for the live head SHA. | `ready-without-review` |
+| E1 | PRs open as drafts | `gh pr create` and its built-in alias `gh pr new` without `--draft` or `-d`. REST `POST .../pulls` without `draft: true`. GraphQL `createPullRequest` without `isDraft: true`. | `create-non-draft` |
+| E2 | Ready only after an approved review on the head | `gh pr ready` (not `--undo`) and GraphQL `markPullRequestReadyForReview`. REST has no ready endpoint, and rule D denies `PATCH .../pulls/{n}` that changes anything but `title` and `body` (slice 1 deviation 1 below). Allows only when the review signal (10.4) holds for the live head SHA. | `ready-without-review` |
 | E3 | One push per review round | After the first review verdict, a second push before a new verdict. | `push-extra-round` |
-| E4 | Approval for re-runs, dispatches and throwaway runs | `gh run rerun` (with or without `--failed`), REST `/rerun`, `/rerun-failed-jobs`, `/jobs/{id}/rerun`, `gh workflow run`, REST `/dispatches`, and a push whose destination ref matches `throwaway_branch_globs`, at any usage. | `rerun`, `dispatch`, `push-throwaway` |
+| E4 | Approval for re-runs, dispatches and throwaway runs | `gh run rerun` (with or without `--failed`), REST `/rerun`, `/rerun-failed-jobs`, `/jobs/{id}/rerun`, `gh workflow run`, REST `/dispatches`, and a push whose destination ref matches `throwaway_branch_globs`, at any usage. A guarded command that can run more than once from one check is denied outright, because one single-use approval cannot cover it ("Single execution" below). | `rerun`, `dispatch`, `push-throwaway` |
 | E5 | No hook skip | `git push --no-verify`, `git commit --no-verify`, `HUSKY=0` or `HUSKY=false` before git, `git -c core.hooksPath=...`, a `git config` write of `core.hooksPath`, and `GIT_CONFIG_*` variables that set it. A `git config` read passes. | None |
 | R1 | Reviewer waits for green fast tier | An `Agent` or `Task` call whose `subagent_type` is in `review.agent_types`, unless every fast-tier job that the class needs concluded `success` on the exact head SHA. | `review-without-ci` |
 | M | Merge gate | `gh pr merge` (including `--auto`, which is always blocked), REST `PUT .../merge`, GraphQL `mergePullRequest` and `enablePullRequestAutoMerge`, unless all checks below pass. | `merge-without-ci` replaces checks 2 and 3 only |
@@ -448,6 +448,7 @@ Rule D, `gh` subcommands:
 | `gh pr edit` with `--add-label` or `--remove-label` | Label allow list (below) |
 | `gh pr ready` | E2, B |
 | `gh pr ready --undo` | None. Converting to draft saves CI. |
+| `gh pr update-branch` | A draft PR passes, because only the fast tier runs. A PR that is ready needs the `update` approval (slice 1 deviation 3 below). |
 | `gh pr reopen` | B |
 | `gh pr close` without `--delete-branch` | None |
 | `gh pr merge` without `--auto` | M, B |
@@ -467,8 +468,10 @@ Rule D, raw API calls (`gh api`, and `curl` or `wget` to `api.github.com`):
   - `POST /repos/{o}/{r}/pulls` with `draft: true` (E1)
   - `POST /repos/{o}/{r}/issues/{n}/comments`
   - `POST /repos/{o}/{r}/pulls/{n}/comments` and `POST .../pulls/{n}/comments/{id}/replies`
-  - `POST /repos/{o}/{r}/issues/{n}/labels` and `DELETE /repos/{o}/{r}/issues/{n}/labels/{name}` (label allow list only)
-  - `POST /repos/{o}/{r}/actions/runs/{id}/cancel`
+  - `POST /repos/{o}/{r}/issues/{n}/labels` and `DELETE /repos/{o}/{r}/issues/{n}/labels/{name}` (label allow list only; slice 1 allows every label, deviation 2 below)
+  - `PATCH /repos/{o}/{r}/pulls/{n}` and `PATCH /repos/{o}/{r}/issues/{n}` when the body holds only `title` and `body` (slice 1 deviation 1 below)
+  - `PUT /repos/{o}/{r}/pulls/{n}/update-branch` (slice 1 deviation 3 below)
+  - `POST /repos/{o}/{r}/actions/runs/{id}/cancel` and `POST /repos/{o}/{r}/actions/runs/{id}/force-cancel` (slice 1 deviation 4 below)
   - the re-run and dispatch endpoints (E4)
   - `PUT /repos/{o}/{r}/pulls/{n}/merge` (M)
 - GraphQL allow list: `createPullRequest` with `isDraft: true` (E1), `addComment`, `addPullRequestReviewComment`, `markPullRequestReadyForReview` (E2), `convertPullRequestToDraft`, `addLabelsToLabelable` and `removeLabelsFromLabelable` (label allow list only), `mergePullRequest` (M).
@@ -500,6 +503,19 @@ The gate denies a push when any of these hold:
 - Force forms (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`) do not change these rules. They add no exception.
 
 Push configuration is protected like `core.hooksPath` (rule E5): a `git config` write of `push.default`, `remote.*.push`, `remote.*.mirror`, `remote.*.pushurl`, `remote.pushDefault`, `branch.*.pushRemote` or `url.*.pushInsteadOf` is denied. A `git config` read passes. The push denies above still hold if a write gets through, because the gate evaluates the effective config at push time.
+
+Built-in aliases. A `gh` subcommand and its built-in alias are one command. The plugin resolves an alias to its canonical verb before it applies any rule, so a rule cannot be dodged by the other spelling. The aliases of every guarded subcommand come from the ALIASES section of `gh <group> <verb> --help` (gh 2.45.0): the only one is `gh pr new` for `gh pr create`. `pr ready`, `pr update-branch`, `run rerun`, `api` and `alias set`, `alias import`, `alias delete` have none. The table is `GH_ALIASES` in `src/plugin/rules.js`, and a test pins it, so a gh release that adds an alias for a guarded command must be added there. Aliases that a person defines in the gh config file are a residual (README). `gh pr create --help`, `-h` and the same for the other guarded commands print help and run nothing, so they pass. A `--help` that is the value of another flag (`-t --help`) does not count.
+
+Single execution. A typed approval is single use, and the gate spends it once per check. A command that the shell can run more than once from that one check cannot be bound to it. The parser marks such a command and the rules deny it with code `E-repeat` when it needs an approval (`ready`, `rerun`, `update`), without spending a record. The marked forms are: the body or the condition of `for`, `while`, `until` and `select`, a function body (`name() { ...; }` and `function name { ...; }`), the commands run by `watch`, `xargs`, `parallel` and `repeat`, and the command of `find -exec`, `-execdir`, `-ok` and `-okdir`. The mark carries into `$(...)`, backticks, `sh -c` and `eval` inside those forms. A backgrounded loop is a loop. A single backgrounded command runs once, so it is allowed. The person runs a guarded command once, as its own command. The alternative, a counted approval, was rejected: it would make `rerun` a multi-use action and weaken the cost guarantee this plugin exists to give.
+
+Slice 1 deviations from the allow list above. Slice 1 ships four allow-list entries that the first design text denied. Each is a deliberate decision. They are recorded here and in AgDR-0002.
+
+1. `PATCH .../pulls/{n}` and `PATCH .../issues/{n}`, when the body holds only `title` and `body`. Reason: `gh pr edit` is not on the slice 1 allow list, and an agent that cannot edit the title or body of its own PR cannot keep the PR description accurate after a review round. Editing the text starts no workflow run: a `pull_request` workflow runs on `opened`, `synchronize` and `reopened` by default, not on `edited`, unless a consumer workflow lists `edited`. Any other key (`state`, `base`, `draft`, `assignees`, ...) is denied, because it can close the PR, retarget it or change the draft state. The gate checks the field names only, not their values, so `-F body=@file` passes even when the file does not exist yet. With `--input`, the JSON file must be readable when the command is checked. A dynamic field value is denied. The E2 statement that rule D denies `PATCH .../pulls/{n}` stays true for every other body.
+2. Label add (`POST .../issues/{n}/labels`) and remove (`DELETE .../issues/{n}/labels/{name}`) for every label name. Reason: `allowed_labels` is a config key, and the config reader that the label rule needs is not in slice 1. The agent needs labels for ordinary triage, and denying all of them would make the plugin unusable for that. The cost is the risk that "Labels" below names: a consumer workflow that runs on `pull_request: labeled` can start a full run that no gate sees. This is a known open exposure of slice 1, in the threat table (section 12, label row). Closing it is the work that adds `allowed_labels` to the plugin, and slice 1 must not be read as closing it. A consumer that triggers heavy jobs on a label should not enable the plugin before that work. GraphQL label mutations (`addLabelsToLabelable`, `removeLabelsFromLabelable`) stay denied in slice 1, so only the REST form is open.
+3. `PUT .../pulls/{n}/update-branch` and `gh pr update-branch`, with the new approval action `update`. Reason: updating a branch pushes a merge commit to the PR head. On a draft PR only the fast tier runs, so it passes. On a ready PR it starts a full run, which is the cost that E2 and E4 guard, and rule D alone would give no way to do it. So it follows the E2 pattern: allowed with a typed approval. The gate reads `draft` from the API, and denies with `E5-update` when it cannot (fail closed). `update` is single use, bound to the head SHA like `ready`, and is typed as `/ci-guard:approve update [<owner>/<repo>] <PR>`.
+4. `POST .../actions/runs/{id}/force-cancel` with a numeric run id. Reason: a run that does not stop after `cancel` keeps using minutes, and cancelling saves CI, the same reason `cancel` and `gh run cancel` are allowed. `force-cancel` ends only a run, creates nothing, and cannot start one. The method is POST and the id must be numeric.
+
+Branch rename (`POST .../branches/{name}/rename`) is not on any list, so it is denied by default. A rename changes the default branch if it names it. A test names this case.
 
 Labels: a consumer workflow that triggers on `pull_request: labeled` can merge, deploy or run heavy jobs outside every gate. So label adds and removes, through `gh pr edit`, the label mutations or the label endpoints, are denied by default. The optional config key `allowed_labels` lists the label names an agent may add or remove. Labels the plugin does not allow cannot trigger such a workflow through the agent. A human can still add any label.
 
@@ -656,6 +672,7 @@ Other rules carried from the earlier version of this section:
 |--------|--------|------------|
 | `push-throwaway` | branch | yes |
 | `rerun` | run id | yes |
+| `update` | PR number (branch update of a PR that is already ready) | yes |
 | `dispatch` | workflow file | yes |
 | `push-over-budget` | PR number or branch | yes |
 | `push-extra-round` | PR number | yes |
@@ -730,7 +747,9 @@ No model-typeable override exists. No hook reads an environment variable, a flag
 | Agent writes the default branch from a feature branch through push config (`push.default=matching`, `remote.<name>.push`, `remote.<name>.mirror`, pattern refspecs, `--prune`) | Yes | Rule D lists every destination from the effective config, including `-c` and `GIT_CONFIG_*`, and denies a push it cannot list. Writes of those config keys are denied. |
 | Agent writes the default branch through REST or GraphQL | Yes, default-deny | Rule D denies every non-GET call and every mutation that is not on the allow list. Calls built from variables or sent by another HTTP client (for example a script) are not seen (backstop). |
 | Agent runs a `gh` write subcommand that is not listed (`gh repo sync`, `gh repo edit --default-branch`) | Yes, default-deny | Rule D denies every `gh` write subcommand that is not on the allow table. |
-| Agent adds a label that triggers a consumer workflow | Yes, by default | Label changes are denied outside `allowed_labels`. A human can still add any label. |
+| Agent adds a label that triggers a consumer workflow | Yes, by default | Label changes are denied outside `allowed_labels`. A human can still add any label. **Slice 1:** open. Slice 1 allows REST label add and remove for every label (section 10.3, deviation 2), because `allowed_labels` is not built yet. |
+| One approval spent many times by a loop, `watch`, `xargs` or a function | Yes, by default | A guarded command that can run more than once from one check is denied (`E-repeat`, section 10.3 "Single execution"). |
+| A guarded command through its built-in alias (`gh pr new`) | Yes, by default | Aliases resolve to the canonical verb before the rules run (section 10.3 "Built-in aliases"). |
 | Agent re-runs the reviewer until it approves | Yes | `CHANGES_REQUESTED` is sticky per head. One reviewer run per PR at a time. |
 | Agent deletes or weakens `.github/ci-guard.json` on the base | Yes | Rule D blocks the write. A guarded repository without a config fails closed until `remove-guard`. |
 | Agent deletes the config in a PR | Yes | P2 on the edit. Gate M check 4 needs `policy-change`. |
