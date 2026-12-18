@@ -202,6 +202,58 @@ function scanSubstitutions(body, onInner) {
     }
   }
 }
+var CMD_WORDS = /* @__PURE__ */ new Set(["then", "do", "else", "elif", "while", "until", "if", "time"]);
+function scanClose(text, start, open, close, caseAware) {
+  const n = text.length;
+  const aware = caseAware && open === "(";
+  let d = 1;
+  let j = start;
+  let cmdStart = true;
+  let caseDepth = 0;
+  let patStart = false;
+  while (j < n) {
+    const ch = text[j];
+    if (ch === "\\") {
+      j += 2;
+      cmdStart = false;
+    } else if (ch === "'" && open === "(") {
+      j = text.indexOf("'", j + 1);
+      if (j < 0) return -1;
+      j++;
+      cmdStart = false;
+    } else if (ch === '"' && open === "(") {
+      j++;
+      while (j < n && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      j++;
+      cmdStart = false;
+    } else if (aware && ch === "#" && (j === start || /[\s;&|()]/.test(text[j - 1]))) {
+      const e = text.indexOf("\n", j);
+      j = e < 0 ? n : e;
+    } else if (aware && /[A-Za-z]/.test(ch) && (j === start || /[\s;&|()]/.test(text[j - 1]))) {
+      const w = /^[A-Za-z]+/.exec(text.slice(j, j + 16))[0];
+      if (cmdStart && w === "case") caseDepth++;
+      else if (cmdStart && w === "esac" && caseDepth > 0) caseDepth--;
+      patStart = caseDepth > 0 && w === "in" && !cmdStart;
+      cmdStart = CMD_WORDS.has(w);
+      j += w.length;
+    } else {
+      if (ch === open) {
+        if (aware && caseDepth > 0 && patStart) patStart = false;
+        else d++;
+        cmdStart = true;
+      } else if (ch === close) {
+        if (aware && caseDepth > 0) patStart = false;
+        else if (--d === 0) return j;
+        cmdStart = true;
+      } else if (ch === ";" || ch === "&" || ch === "|" || ch === "\n") {
+        cmdStart = true;
+        if (ch === ";" && text[j - 1] === ";") patStart = caseDepth > 0;
+      } else if (ch !== " " && ch !== "	") cmdStart = false;
+      j++;
+    }
+  }
+  return -1;
+}
 function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRepeat = false, inherited = null) {
   if (depth > MAX_DEPTH) {
     out.unreadable = true;
@@ -245,33 +297,8 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
     return produced;
   };
   const matching = (start, open, close) => {
-    let d = 1;
-    let j = start;
-    while (j < n) {
-      const ch = text[j];
-      if (ch === "\\") j += 2;
-      else if (ch === "'" && open === "(") {
-        j = text.indexOf("'", j + 1);
-        if (j < 0) return -1;
-        j++;
-      } else if (ch === '"' && open === "(") {
-        j++;
-        while (j < n && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
-        j++;
-      } else {
-        if (ch === open) d++;
-        else if (ch === close) {
-          const seg = open === "(" ? text.slice(start, j) : "";
-          const cases = (seg.match(/(^|[;&|(\n]|\bthen\b|\bdo\b|\belse\b)\s*case\s+\S+\s+in\b/g) ?? []).length;
-          const esacs = (seg.match(/(^|[\s;&|)])esac(?![\w])/g) ?? []).length;
-          if (cases > esacs) {
-            if (/(?:\bin\b|;;&?|;&)\s*\([^()]*$/.test(seg)) d--;
-          } else if (--d === 0) return j;
-        }
-        j++;
-      }
-    }
-    return -1;
+    const r = scanClose(text, start, open, close, true);
+    return r < 0 && open === "(" ? scanClose(text, start, open, close, false) : r;
   };
   const sub = (inner) => {
     parse(inner, depth + 1, out, inRepeat || pendingRepeat(st, words), ctxDesc(st, pendingStdin ?? pipeDesc));

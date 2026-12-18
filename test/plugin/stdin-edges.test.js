@@ -217,6 +217,24 @@ test('R4: a case in a process substitution is analysed', async () => {
   await passes('diff <(echo case) <(echo case)');
 });
 
+test('R5: case and esac count only as shell words, so a substitution is still found', async () => {
+  const text = [
+    `x=$(echo ';case a in b'); ${READY}`,
+    `echo $(echo ';case a in b') ; ${READY}`,
+    `cat <(echo ';case a in b'); ${READY}`,
+    `cat <(echo "x; case a in b") ; ${READY}`,
+    `cat <(echo x\\;case a in b) ; ${READY}`,
+    `cat <(true # ;case a in b\n); ${READY}`,
+    `cat <(echo ';case a in b') ; ${READY} ; cat <(echo esac)`,
+  ];
+  for (const c of text) await needs(c, 'ready');
+  // a real case is still skipped, and a missing esac falls back to the first `)`
+  await needs(`cat <(case x in x) ${READY};; esac); ${READY}`, 'ready', 'ready');
+  await needs(`echo $(case x in (a|b) echo 1;; *) echo 2;; esac); ${READY}`, 'ready');
+  await needs(`echo $(echo case a in b); ${READY}`, 'ready');
+  await needs(`echo $(case x in x) echo 1); ${READY}`, 'ready');
+});
+
 test('the common agent commands that pipe, redirect or substitute are not denied', async () => {
   for (const c of [
     'git log --oneline | less',
