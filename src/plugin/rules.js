@@ -49,6 +49,16 @@ export async function analyze(commands, ctx) {
       cwd = cmd.argv[1].startsWith('/') ? cmd.argv[1] : `${cwd.replace(/\/$/, '')}/${cmd.argv[1]}`;
       continue;
     }
+    if (cmd.stdinDyn) {
+      out.denies.push(
+        deny(
+          'E-stdin',
+          cmd.stdinDyn === 'shell'
+            ? "ci-guard: a shell that reads commands from stdin runs text the gate cannot read (stdin from a file, a variable, command output or a descriptor). Pass the command as `sh -c '...'` text, or as a literal here-string, here-doc, echo or printf, so the gate can check it."
+            : 'ci-guard: this command runs text that comes from stdin or an expansion inside a group fed on stdin, and the gate cannot read it. Pass the command as literal text so the gate can check it.',
+        ),
+      );
+    }
     const c = { ...ctx, cwd };
     const needsBefore = out.needs.length;
     try {
