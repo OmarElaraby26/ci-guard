@@ -30,6 +30,7 @@ var import_node_path3 = require("node:path");
 
 // src/plugin/shell.js
 var MAX_DEPTH = 6;
+var COMPOUND_OPEN = /* @__PURE__ */ new Set(["while", "until", "if", "case", "for", "select"]);
 var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "rbash", "csh", "tcsh", "fish"]);
 var RESERVED = /* @__PURE__ */ new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "time", "case", "esac"]);
 var LOOP_OPEN = /* @__PURE__ */ new Set(["while", "until"]);
@@ -107,37 +108,22 @@ var ctxDesc = (st, own) => {
   for (let k = st.groups.length - 1; k >= 0; k--) if (st.groups[k].open) return st.groups[k].open;
   return st.inherited;
 };
-var ESC = { n: "\n", t: "	", r: "\r", "\\": "\\", a: "\x07", b: "\b", f: "\f", v: "\v", '"': '"', "'": "'" };
-function unescape(s) {
-  let bad = false;
-  const r = s.replace(/\\([\s\S]?)/g, (m, c) => {
-    if (Object.hasOwn(ESC, c)) return ESC[c];
-    bad = true;
-    return m;
-  });
-  return bad ? null : r;
-}
 function printfText(fmt, args) {
+  if (args.some((x) => x.includes("\\"))) return null;
   let res = "";
   let ai = 0;
   for (let round = 0; round < 64; round++) {
     let used = false;
     for (let i = 0; i < fmt.length; i++) {
       if (fmt[i] === "\\") {
-        const e = unescape(fmt.slice(i, i + 2));
-        if (e === null) return null;
-        res += e;
+        if (fmt[i + 1] !== "n") return null;
+        res += "\n";
         i++;
       } else if (fmt[i] === "%") {
-        const k = fmt[++i];
-        if (k === "%") res += "%";
-        else if (k === "s" || k === "b") {
-          used = true;
-          const a = args[ai++] ?? "";
-          const t = k === "b" ? unescape(a) : a;
-          if (t === null) return null;
-          res += t;
-        } else return null;
+        if (fmt[i + 1] !== "s") return null;
+        i++;
+        used = true;
+        res += args[ai++] ?? "";
       } else res += fmt[i];
     }
     if (!used || ai >= args.length) break;
@@ -154,13 +140,10 @@ function outputDesc(cmd, own) {
   }
   if (cmd.dyn.some(Boolean)) return DYN;
   if (name === "echo") {
-    let j = 0;
-    while (j < a.length && /^-[neE]+$/.test(a[j])) j++;
-    const raw = `${a.slice(j).join(" ")}
-`;
-    if (!raw.includes("\\")) return textDesc(raw);
-    const decoded = unescape(raw);
-    return decoded === null ? DYN : textDesc(.../* @__PURE__ */ new Set([raw, decoded]));
+    const rest = a.slice(a[0] === "-n" ? 1 : 0);
+    if (rest.some((x) => x.includes("\\")) || rest[0] && /^-[a-zA-Z]+$/.test(rest[0])) return DYN;
+    return textDesc(`${rest.join(" ")}
+`);
   }
   if (name === "printf") {
     const j = a[0] === "--" ? 1 : 0;
@@ -542,6 +525,12 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
   for (const h of heredocs) h.desc.body ??= "";
   while (st.groups.length) closeGroup(st, st.groups.pop(), null);
   flush(st);
+  if (depth === 0 && out.unknownStdin) {
+    for (const c of out.commands) {
+      if (c.readsStdin) c.stdinDyn ??= "shell";
+      else if (c.isSink) c.stdinDyn ??= "sink";
+    }
+  }
   return out;
 }
 function isAssign(w) {
@@ -553,8 +542,9 @@ function finish(words, depth, out, inRepeat, st) {
     let c0 = 0;
     while (c0 < words.length && isAssign(words[c0])) c0++;
     if (words[c0]?.s === "coproc") {
+      out.unknownStdin = true;
       words = words.filter((_, idx) => idx !== c0);
-      if (words[c0 + 1]?.s === "{") words = words.filter((_, idx) => idx !== c0);
+      if (words[c0 + 1] && (words[c0 + 1].s === "{" || COMPOUND_OPEN.has(words[c0 + 1].s))) words = words.filter((_, idx) => idx !== c0);
       st.own = DYN;
     }
   }
@@ -643,7 +633,7 @@ function finish(words, depth, out, inRepeat, st) {
       return null;
     }
   }
-  if (!words.length && sawExec && st.own) st.inherited = st.own;
+  if (!words.length && sawExec && st.own && st.own !== NULLIN) out.unknownStdin = true;
   if (words.length > 1 && basename(words[0].s) === "busybox" && SHELLS.has(basename(words[1].s))) words = words.slice(1);
   if (!words.length) return null;
   const cmd = { argv: words.map((w) => w.s), dyn: words.map((w) => w.dyn), env, repeat };
@@ -651,21 +641,28 @@ function finish(words, depth, out, inRepeat, st) {
   const name = basename(cmd.argv[0]);
   const own = noStdin ? NULLIN : st.own;
   const live = (d) => d && d.kind !== "null" && d.kind !== "covered";
+  const sinkCheck = () => {
+    cmd.isSink = true;
+    register(st, own, (d) => live(d) && (cmd.stdinDyn ??= "sink"));
+  };
   if (SHELLS.has(name)) {
     const sh = shellArgs(cmd.argv);
     if (sh.c && sh.operand >= 0) {
       register(st, own, (d) => parse(cmd.argv[sh.operand], depth + 1, out, repeat, live(d) ? d : null));
-      if (words[sh.operand].dyn) register(st, own, (d) => live(d) && (cmd.stdinDyn ??= "sink"));
+      if (words[sh.operand].dyn) sinkCheck();
     }
-    if (sh.reads) register(st, own, (d) => feedShell(cmd, d, depth, out));
+    if (sh.reads) {
+      cmd.readsStdin = true;
+      register(st, own, (d) => feedShell(cmd, d, depth, out));
+    }
     if (!sh.c && sh.operand >= 0) scriptSource(cmd, sh.operand, words[sh.operand], own, st, depth, out);
   } else if (name === "eval") {
     register(st, own, (d) => parse(cmd.argv.slice(1).join(" "), depth + 1, out, repeat, live(d) ? d : null));
-    if (cmd.dyn.some(Boolean)) register(st, own, (d) => live(d) && (cmd.stdinDyn ??= "sink"));
+    if (cmd.dyn.some(Boolean)) sinkCheck();
   } else if (name === "source" || name === ".") {
     const sx = cmd.argv[1] === "--" ? 2 : 1;
     if (cmd.argv.length > sx) scriptSource(cmd, sx, words[sx], own, st, depth, out);
-    if (cmd.dyn.slice(1).some(Boolean)) register(st, own, (d) => live(d) && (cmd.stdinDyn ??= "sink"));
+    if (cmd.dyn.slice(1).some(Boolean)) sinkCheck();
   } else if (name === "find" && depth <= MAX_DEPTH) {
     for (let x = 1; x < words.length; x++) {
       if (!FIND_EXEC.has(words[x].s)) continue;
@@ -680,7 +677,7 @@ function finish(words, depth, out, inRepeat, st) {
       x = e;
     }
   }
-  if (cmd.dyn[0]) register(st, own, (d) => live(d) && (cmd.stdinDyn ??= "sink"));
+  if (cmd.dyn[0]) sinkCheck();
   if (STRING_RUNNERS.has(name) || name === "npx" || name === "pnpm" || name === "bunx" || name === "yarn") {
     const rest = cmd.argv.slice(1);
     const inner = repeat || REPEAT_WRAPPERS.has(name);
@@ -699,28 +696,13 @@ function feedShell(cmd, d, depth, out) {
 }
 function scriptSource(cmd, idx, word, own, st, depth, out) {
   if (word.ps) register(st, null, () => feedShell(cmd, resolveDesc(word.ps), depth, out));
-  else {
-    const kind = descriptorPath(word);
-    if (kind === "stdin") register(st, own, (d) => feedShell(cmd, d, depth, out));
-    else if (kind === "other") register(st, null, () => feedShell(cmd, DYN, depth, out));
-  }
+  else if (!plainPath(word)) register(st, null, () => feedShell(cmd, DYN, depth, out));
 }
-function descriptorPath(word) {
-  if (!word.s.startsWith("/")) return null;
-  const p = normalizePath(word.s);
-  if (word.dyn) return /^\/(dev|proc)(\/|$)/.test(p) ? "other" : null;
-  if (p === "/dev/stdin" || /^\/(dev|proc\/[^/]+)\/fd\/0+$/.test(p)) return "stdin";
-  if (/^\/dev\/(fd\/|tty|pts\/|std)/.test(p) || /^\/proc\//.test(p)) return "other";
-  return null;
-}
-function normalizePath(p) {
-  const out = [];
-  for (const seg of p.split("/")) {
-    if (seg === "" || seg === ".") continue;
-    if (seg === "..") out.pop();
-    else out.push(seg);
-  }
-  return `/${out.join("/")}`;
+function plainPath(word) {
+  if (word.dyn || !/^[A-Za-z0-9_@%+=:,./-]+$/.test(word.s)) return false;
+  const segs = word.s.split("/").filter((x) => x !== "" && x !== ".");
+  if (segs.includes("..")) return false;
+  return !(word.s.startsWith("/") && ["dev", "proc", "sys"].includes(segs[0]));
 }
 
 // src/plugin/args.js

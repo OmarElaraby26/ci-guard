@@ -21,69 +21,94 @@ const passes = async (cmd) => assert.deepEqual(await run(cmd), { codes: [], acti
 
 const READY = 'gh pr ready 42';
 
-test('B1: an escape that shells decode differently makes the text unknown, not a literal', async () => {
+test('B1, N1: a text is a literal only if it has no backslash, except \n in a printf format', async () => {
   for (const c of [
     "printf '\\147h pr ready 42\\n' | sh",
     "printf '\\0147h pr ready 42\\n' | sh",
     "printf '%b\\n' '\\147h pr ready 42' | sh",
+    "printf '%b\\n' 'echo \\\"a\\\"' | sh",
     "printf '\\u0067h pr ready 42\\n' | bash",
-    "printf '\\U00000067h pr ready 42\\n' | bash",
     "printf '\\x67h pr ready 42\\n' | sh",
+    "printf 'echo \\\"a\\\"\\n' | sh",
+    "printf '%s\\n' 'echo \\\"a\\\"' | sh",
+    "printf '%d\\n' 5 | sh",
+    "printf 'a\\tb\\n' | sh",
     "echo -e '\\u0067h pr ready 42' | bash",
-    "echo -e '\\147h pr ready 42' | bash",
+    "echo -e 'echo a' | sh",
+    "echo -E 'echo a' | sh",
+    "echo -ne 'echo a' | sh",
     "echo '\\147h pr ready 42' | sh", // the echo of dash decodes it
-    "echo -e 'a\\cb' | sh",
+    "echo 'echo \\\"a\\\"' | sh",
+    "printf '%s\\n' $'\\x67h' | sh",
   ]) {
     await denies(c);
   }
-  // the escapes every shell reads the same way still give a literal
+  // a text without a backslash is read. printf takes `%s` and `\n` only
   await needs(`printf '${READY}\\n' | sh`, 'ready');
-  await needs(`printf 'echo a\\t1\\n${READY}\\n' | sh`, 'ready');
-  await needs(`echo -e 'echo a\\n${READY}' | sh`, 'ready');
-  await needs(`printf '%b' '${READY}\\n' | sh`, 'ready');
+  await needs(`printf '%s\\n' '${READY}' | sh`, 'ready');
+  await needs(`printf 'echo a\\n${READY}\\n' | sh`, 'ready');
+  await needs(`echo -n '${READY}' | sh`, 'ready');
   await passes("printf 'echo hi\\n' | sh");
 });
 
-test('B2: a script path that names stdin is found after the path is normalised', async () => {
-  for (const p of ['/dev/stdin', '/dev//stdin', '/dev/./stdin', '//dev/stdin', '/dev/fd/0', '/dev/fd/00', '/proc/self/fd/0', '/proc/self/fd/../fd/0', '/proc/1234/fd/0']) {
-    await needs(`echo '${READY}' | sh ${p}`, 'ready');
-    await needs(`echo '${READY}' | bash -- ${p}`, 'ready');
+test('B2, N2: the script operand of a shell is a plain path, or its source is unknown', async () => {
+  for (const p of [
+    '/dev/stdin', '/dev//stdin', '/dev/./stdin', '//dev/stdin', '/dev/fd/0', '/dev/fd/3', '/dev/tty', '/proc/self/fd/0', '/proc/self/fd/../fd/0', '/proc/1234/fd/0',
+    '/sys/kernel/x', '../../dev/stdin', '../../../dev/fd/0', '/dev/fd/../../self/fd/0', './../dev/stdin', '~/../../dev/stdin', '~/x.sh', '../x.sh', '$X', '"$X/y.sh"', '/proc/$$/fd/0', 'a/../b.sh',
+  ]) {
+    await denies(`echo '${READY}' | sh ${p}`);
     await denies(`sh ${p} < cmds.txt`);
+    await denies(`bash -- ${p}`);
   }
-  await needs(`echo '${READY}' | source -- /dev/stdin`, 'ready');
-  await needs(`echo '${READY}' | . -- /dev//stdin`, 'ready');
-  await needs(`echo '${READY}' | . /dev/./stdin`, 'ready');
-  // any other descriptor, and a path that is built at run time under /dev or /proc, is unknown
+  await denies('echo x | source -- /dev/stdin');
+  await denies('echo x | . -- /dev//stdin');
+  await denies('echo x | source ../../dev/stdin');
+  await denies('. ~/.bashrc');
   await denies(`bash /dev/fd/3 3<<< '${READY}'`);
-  await denies(`sh /dev/fd/3 3< cmds.txt`);
-  await denies('sh /proc/$$/fd/0');
-  await denies('sh /proc/self/fd/3');
-  await denies('source /dev/fd/4');
-  await denies('sh /dev/tty');
-  // other paths are scripts, not stdin
-  await passes('sh /dev/null');
+  await denies('sh /dev/fd/3 3< cmds.txt');
+  // a plain path is a script file, as before
   await passes('sh dev/stdin');
   await passes('sh ./dev/stdin');
   await passes('sh /tmp/script.sh');
+  await passes('sh ./scripts/build.sh');
+  await passes('bash scripts/build.sh --fast');
   await passes('source -- ./env.sh');
+  await passes('source .venv/bin/activate');
+  await passes('. ./env.sh');
 });
 
-test('B3: exec with only redirects sets the stdin of every later shell', async () => {
-  await needs(`exec <<< '${READY}'; sh`, 'ready');
-  await needs(`exec 0<<< '${READY}'; bash`, 'ready');
-  await needs(`exec <<EOF\n${READY}\nEOF\nsh`, 'ready');
-  await needs(`exec < <(echo '${READY}'); sh`, 'ready');
-  await needs(`exec <<< '${READY}'\nsh -s`, 'ready');
-  await denies('exec < cmds.txt; sh');
-  await denies('exec <&3; bash');
-  await denies('exec 3< cmds.txt; sh /dev/fd/3');
-  await denies('exec <<< "$CMD"; sh');
-  await denies('{ exec < cmds.txt; sh; }');
+test('B3, N3: exec with an input redirect makes every stdin-reading shell in the command unknown', async () => {
+  for (const c of [
+    `exec <<< '${READY}'; sh`,
+    `exec 0<<< '${READY}'; bash`,
+    `exec <<EOF\n${READY}\nEOF\nsh`,
+    `exec < <(echo '${READY}'); sh`,
+    'exec < cmds.txt; sh',
+    'exec <&3; bash',
+    'exec <<< "$CMD"; sh',
+    // the redirect on exec reaches the shell through any scope
+    `{ exec <<< '${READY}'; } < f; sh`,
+    `{ exec <<< '${READY}'; sh; } < f`,
+    `(exec <<< '${READY}'; sh) < f`,
+    `(exec <<< '${READY}'; sh)`,
+    `echo hi | (exec <<< '${READY}'; sh)`,
+    `for i in 1; do exec <<< '${READY}'; done < f; sh`,
+    `while true; do exec <<< '${READY}'; sh; break; done < f`,
+    `eval "exec <<< '${READY}'"; sh`,
+    `bash -c "exec <<< '${READY}'"; sh`,
+    `sh -c 'exec < cmds.txt; sh'`,
+    `sh; exec <<< '${READY}'`,
+    '(exec < f; wc -l); sh', // a redirect that does not leak out of a subshell is still denied
+    `if true; then exec < f; fi; echo hi | sh`,
+  ]) {
+    await denies(c);
+  }
   // redirects of other descriptors, /dev/null, and exec with a command are not a source
   await passes('exec 3< cmds.txt; sh script.sh');
   await passes('exec < /dev/null; sh');
   await passes('exec >log 2>&1; ls');
   await passes('exec 2>&1; sh -c "echo hi"');
+  await passes('exec 3>&1');
   await needs(`exec sh <<< '${READY}'`, 'ready');
 });
 
@@ -98,13 +123,26 @@ test('B4: a shell inside an output process substitution reads an unknown stdin',
   await passes("echo hi | tee >(sh -c 'echo ok')");
 });
 
-test('B5: coproc gives its command a pipe from the parent', async () => {
-  await denies('coproc sh');
-  await denies('coproc bash -s');
-  await denies('coproc { sh; }');
-  await denies('coproc X { sh; }');
-  await denies('coproc X { bash -s; }');
-  await denies(`coproc sh; echo '${READY}' >&"\${COPROC[1]}"`);
+test('B5, N4: coproc in any form makes every stdin-reading shell in the command unknown', async () => {
+  for (const c of [
+    'coproc sh',
+    'coproc bash -s',
+    'coproc { sh; }',
+    'coproc X { sh; }',
+    'coproc X { bash -s; }',
+    'coproc (sh)',
+    'coproc X (sh)',
+    'coproc X ( bash -s )',
+    'coproc X while true; do sh; done',
+    'coproc X if true; then sh; fi',
+    'coproc X for i in 1; do sh; done',
+    'coproc X case a in a) sh;; esac',
+    `coproc sh; echo '${READY}' >&"\${COPROC[1]}"`,
+    'echo hi | sh; coproc cat',
+    'coproc cat; sh < f',
+  ]) {
+    await denies(c);
+  }
   await passes('coproc cat');
   await passes("coproc sh -c 'echo hi'");
   await passes('coproc X { echo hi; }');
@@ -144,6 +182,8 @@ test('the common agent commands that pipe, redirect or substitute are not denied
     'docker logs c 2>&1 | tail',
     'tee >(cat > a) < in.txt > /dev/null',
     'comm -12 <(sort a) <(sort b)',
+    'source ./venv/bin/activate && pip list',
+    'bash ./scripts/deploy.sh --env prod',
     'echo hi | (cat)',
   ]) {
     await passes(c);

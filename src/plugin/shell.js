@@ -24,6 +24,7 @@
  */
 
 const MAX_DEPTH = 6;
+const COMPOUND_OPEN = new Set(['while', 'until', 'if', 'case', 'for', 'select']);
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'rbash', 'csh', 'tcsh', 'fish']);
 const RESERVED = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}', 'time', 'case', 'esac']);
 const LOOP_OPEN = new Set(['while', 'until']);
@@ -121,41 +122,25 @@ const ctxDesc = (st, own) => {
   return st.inherited;
 };
 
-const ESC = { n: '\n', t: '\t', r: '\r', '\\': '\\', a: '\x07', b: '\b', f: '\f', v: '\v', '"': '"', "'": "'" };
-// Decodes the backslash escapes that every shell reads the same way. Octal (`\NNN`, `\0NNN`),
-// `\x`, `\u`, `\U`, `\c` and the rest differ between bash, dash and busybox, so a text that
-// holds one is not a literal the gate can read: the result is null (fail closed).
-function unescape(s) {
-  let bad = false;
-  const r = s.replace(/\\([\s\S]?)/g, (m, c) => {
-    if (Object.hasOwn(ESC, c)) return ESC[c];
-    bad = true;
-    return m;
-  });
-  return bad ? null : r;
-}
-// What `printf FORMAT ARGS` writes, or null for a conversion other than %s, %b and %%.
+// What `printf FORMAT ARGS` writes, or null. Only a format of literal text, `\n` and `%s` is
+// read: every other escape or conversion is decoded differently by bash, dash and busybox
+// (octal, `\x`, `\u`, `%b`, `%d`, `\"`). A backslash in an argument is not read either.
 function printfText(fmt, args) {
+  if (args.some((x) => x.includes('\\'))) return null;
   let res = '';
   let ai = 0;
   for (let round = 0; round < 64; round++) {
     let used = false;
     for (let i = 0; i < fmt.length; i++) {
       if (fmt[i] === '\\') {
-        const e = unescape(fmt.slice(i, i + 2));
-        if (e === null) return null;
-        res += e;
+        if (fmt[i + 1] !== 'n') return null;
+        res += '\n';
         i++;
       } else if (fmt[i] === '%') {
-        const k = fmt[++i];
-        if (k === '%') res += '%';
-        else if (k === 's' || k === 'b') {
-          used = true;
-          const a = args[ai++] ?? '';
-          const t = k === 'b' ? unescape(a) : a;
-          if (t === null) return null;
-          res += t;
-        } else return null;
+        if (fmt[i + 1] !== 's') return null;
+        i++;
+        used = true;
+        res += args[ai++] ?? '';
       } else res += fmt[i];
     }
     if (!used || ai >= args.length) break;
@@ -174,13 +159,10 @@ function outputDesc(cmd, own) {
   }
   if (cmd.dyn.some(Boolean)) return DYN;
   if (name === 'echo') {
-    let j = 0;
-    while (j < a.length && /^-[neE]+$/.test(a[j])) j++;
-    const raw = `${a.slice(j).join(' ')}\n`;
-    // `echo -e` and the `echo` of a dash `sh` read backslash escapes, so parse both readings
-    if (!raw.includes('\\')) return textDesc(raw);
-    const decoded = unescape(raw);
-    return decoded === null ? DYN : textDesc(...new Set([raw, decoded]));
+    // `echo -e`, and the `echo` of dash, decode backslashes, so a text with one is not read
+    const rest = a.slice(a[0] === '-n' ? 1 : 0);
+    if (rest.some((x) => x.includes('\\')) || (rest[0] && /^-[a-zA-Z]+$/.test(rest[0]))) return DYN;
+    return textDesc(`${rest.join(' ')}\n`);
   }
   if (name === 'printf') {
     const j = a[0] === '--' ? 1 : 0;
@@ -581,6 +563,12 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
   for (const h of heredocs) h.desc.body ??= '';
   while (st.groups.length) closeGroup(st, st.groups.pop(), null);
   flush(st);
+  if (depth === 0 && out.unknownStdin) {
+    for (const c of out.commands) {
+      if (c.readsStdin) c.stdinDyn ??= 'shell';
+      else if (c.isSink) c.stdinDyn ??= 'sink';
+    }
+  }
   return out;
 }
 
@@ -596,8 +584,11 @@ function finish(words, depth, out, inRepeat, st) {
     let c0 = 0;
     while (c0 < words.length && isAssign(words[c0])) c0++;
     if (words[c0]?.s === 'coproc') {
+      // every form (`coproc sh`, `coproc (sh)`, `coproc X while ...`) runs a body with a pipe
+      // from the parent, so no shell in the command line has a known stdin
+      out.unknownStdin = true;
       words = words.filter((_, idx) => idx !== c0);
-      if (words[c0 + 1]?.s === '{') words = words.filter((_, idx) => idx !== c0);
+      if (words[c0 + 1] && (words[c0 + 1].s === '{' || COMPOUND_OPEN.has(words[c0 + 1].s))) words = words.filter((_, idx) => idx !== c0);
       st.own = DYN;
     }
   }
@@ -692,8 +683,10 @@ function finish(words, depth, out, inRepeat, st) {
       return null;
     }
   }
-  // `exec <<< text` with no command changes the stdin of this shell for every later command
-  if (!words.length && sawExec && st.own) st.inherited = st.own;
+  // `exec <<< text` with no command changes the stdin of this shell for every later command, in
+  // any scope. An input redirect other than /dev/null makes every stdin-reading shell in the
+  // command line unknown. The gate accepts the over-deny, including after a subshell.
+  if (!words.length && sawExec && st.own && st.own !== NULLIN) out.unknownStdin = true;
   // `busybox sh` is a shell
   if (words.length > 1 && basename(words[0].s) === 'busybox' && SHELLS.has(basename(words[1].s))) words = words.slice(1);
   if (!words.length) return null;
@@ -702,22 +695,29 @@ function finish(words, depth, out, inRepeat, st) {
   const name = basename(cmd.argv[0]);
   const own = noStdin ? NULLIN : st.own;
   const live = (d) => d && d.kind !== 'null' && d.kind !== 'covered';
+  const sinkCheck = () => {
+    cmd.isSink = true;
+    register(st, own, (d) => live(d) && (cmd.stdinDyn ??= 'sink'));
+  };
   if (SHELLS.has(name)) {
     const sh = shellArgs(cmd.argv);
     if (sh.c && sh.operand >= 0) {
       register(st, own, (d) => parse(cmd.argv[sh.operand], depth + 1, out, repeat, live(d) ? d : null));
-      if (words[sh.operand].dyn) register(st, own, (d) => live(d) && (cmd.stdinDyn ??= 'sink'));
+      if (words[sh.operand].dyn) sinkCheck();
     }
-    if (sh.reads) register(st, own, (d) => feedShell(cmd, d, depth, out));
+    if (sh.reads) {
+      cmd.readsStdin = true;
+      register(st, own, (d) => feedShell(cmd, d, depth, out));
+    }
     // the script operand can name stdin, or a process substitution
     if (!sh.c && sh.operand >= 0) scriptSource(cmd, sh.operand, words[sh.operand], own, st, depth, out);
   } else if (name === 'eval') {
     register(st, own, (d) => parse(cmd.argv.slice(1).join(' '), depth + 1, out, repeat, live(d) ? d : null));
-    if (cmd.dyn.some(Boolean)) register(st, own, (d) => live(d) && (cmd.stdinDyn ??= 'sink'));
+    if (cmd.dyn.some(Boolean)) sinkCheck();
   } else if (name === 'source' || name === '.') {
     const sx = cmd.argv[1] === '--' ? 2 : 1;
     if (cmd.argv.length > sx) scriptSource(cmd, sx, words[sx], own, st, depth, out);
-    if (cmd.dyn.slice(1).some(Boolean)) register(st, own, (d) => live(d) && (cmd.stdinDyn ??= 'sink'));
+    if (cmd.dyn.slice(1).some(Boolean)) sinkCheck();
   } else if (name === 'find' && depth <= MAX_DEPTH) {
     // `find -exec CMD ... ;` runs CMD once per match
     for (let x = 1; x < words.length; x++) {
@@ -734,7 +734,7 @@ function finish(words, depth, out, inRepeat, st) {
     }
   }
   // a command named by an expansion runs text the gate cannot read
-  if (cmd.dyn[0]) register(st, own, (d) => live(d) && (cmd.stdinDyn ??= 'sink'));
+  if (cmd.dyn[0]) sinkCheck();
   if (STRING_RUNNERS.has(name) || name === 'npx' || name === 'pnpm' || name === 'bunx' || name === 'yarn') {
     const rest = cmd.argv.slice(1);
     const inner = repeat || REPEAT_WRAPPERS.has(name);
@@ -755,33 +755,18 @@ function feedShell(cmd, d, depth, out) {
   } else cmd.stdinDyn ??= 'shell';
 }
 
-// `sh /dev/stdin`, `. /dev/stdin`, and a script that is a process substitution.
+// The script operand of a shell, `source` or `.`. A process substitution is a literal or an
+// unknown source. Only a plain path is a file: no expansion, no `~`, no `..`, and not under
+// /dev, /proc or /sys. Anything else could name a descriptor or a pseudo-file (`/dev/stdin`,
+// `/dev//stdin`, `../../dev/stdin`, `/proc/self/fd/0`), so its source is unknown. A symlink
+// in the working directory is not followed.
 function scriptSource(cmd, idx, word, own, st, depth, out) {
   if (word.ps) register(st, null, () => feedShell(cmd, resolveDesc(word.ps), depth, out));
-  else {
-    const kind = descriptorPath(word);
-    if (kind === 'stdin') register(st, own, (d) => feedShell(cmd, d, depth, out));
-    else if (kind === 'other') register(st, null, () => feedShell(cmd, DYN, depth, out));
-  }
+  else if (!plainPath(word)) register(st, null, () => feedShell(cmd, DYN, depth, out));
 }
-
-// A script path that names a descriptor: 'stdin' for fd 0, 'other' for any other descriptor or
-// any path the gate cannot resolve under /dev or /proc. The path is normalised first
-// (`/dev//stdin`, `/dev/./stdin`, `/proc/self/fd/../fd/0`).
-function descriptorPath(word) {
-  if (!word.s.startsWith('/')) return null;
-  const p = normalizePath(word.s);
-  if (word.dyn) return /^\/(dev|proc)(\/|$)/.test(p) ? 'other' : null;
-  if (p === '/dev/stdin' || /^\/(dev|proc\/[^/]+)\/fd\/0+$/.test(p)) return 'stdin';
-  if (/^\/dev\/(fd\/|tty|pts\/|std)/.test(p) || /^\/proc\//.test(p)) return 'other';
-  return null;
-}
-function normalizePath(p) {
-  const out = [];
-  for (const seg of p.split('/')) {
-    if (seg === '' || seg === '.') continue;
-    if (seg === '..') out.pop();
-    else out.push(seg);
-  }
-  return `/${out.join('/')}`;
+function plainPath(word) {
+  if (word.dyn || !/^[A-Za-z0-9_@%+=:,./-]+$/.test(word.s)) return false;
+  const segs = word.s.split('/').filter((x) => x !== '' && x !== '.');
+  if (segs.includes('..')) return false;
+  return !(word.s.startsWith('/') && ['dev', 'proc', 'sys'].includes(segs[0]));
 }

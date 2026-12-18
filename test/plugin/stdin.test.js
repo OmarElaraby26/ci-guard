@@ -26,7 +26,6 @@ test('stdin: a literal on a pipe into a shell is parsed, so the approval applies
   for (const c of [
     `echo '${READY}' | sh`,
     `echo "${READY}" | bash`,
-    `echo -e '${READY}' | dash`,
     `echo '${READY}' | zsh -s`,
     `echo '${READY}' | ksh -i`,
     `printf '${READY}\\n' | sh`,
@@ -44,10 +43,6 @@ test('stdin: a literal on a pipe into a shell is parsed, so the approval applies
     `echo '${READY}' | bash --norc --noprofile`,
     `echo '${READY}' | bash -o pipefail -s`,
     `echo '${READY}' | busybox sh`,
-    `echo '${READY}' | sh /dev/stdin`,
-    `echo '${READY}' | bash /dev/fd/0`,
-    `echo '${READY}' | . /dev/stdin`,
-    `echo '${READY}' | source /dev/stdin`,
   ]) {
     await needs(c, 'ready');
   }
