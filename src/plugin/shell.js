@@ -71,8 +71,8 @@ function resolveDesc(d) {
   for (let g = 0; d && g < 16; g++) {
     if (d.kind === 'pass') d = d.from ?? DYN;
     else if (d.kind === 'heredoc') {
-      // an unquoted body is expanded, so it is a literal only when it has no `$` or backtick
-      if (d.body === null || (!d.quoted && /[$`]/.test(d.body))) return DYN;
+      // an unquoted body is expanded, so it is a literal only when it has no `$`, backtick or backslash
+      if (d.body === null || (!d.quoted && /[$`\\]/.test(d.body))) return DYN;
       return textDesc(d.body);
     } else return d;
   }
@@ -289,7 +289,16 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
         j++;
       } else {
         if (ch === open) d++;
-        else if (ch === close && --d === 0) return j;
+        else if (ch === close) {
+          // `case x in a) ...;; esac`: the `)` of a pattern, not the end of the substitution
+          const seg = open === '(' ? text.slice(start, j) : '';
+          const cases = (seg.match(/(^|[;&|(\n]|\bthen\b|\bdo\b|\belse\b)\s*case\s+\S+\s+in\b/g) ?? []).length;
+          const esacs = (seg.match(/(^|[\s;&|)])esac(?![\w])/g) ?? []).length;
+          if (cases > esacs) {
+            // a pattern written `(x)` opened a paren that this `)` closes
+            if (/(?:\bin\b|;;&?|;&)\s*\([^()]*$/.test(seg)) d--;
+          } else if (--d === 0) return j;
+        }
         j++;
       }
     }
@@ -488,6 +497,8 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
         cur = null;
       } else endWord();
       const onStdin = c === '<' && (fd === '' || fd === '0');
+      // an input descriptor other than 0 can be read as a script (`sh /dev/fd/3 3<<< text`)
+      if (c === '<' && !onStdin) out.fdInput = true;
       if (c === '<' && text[i + 1] === '<' && text[i + 2] === '<') {
         i += 3;
         skipNext = onStdin ? 'here' : 'out';
@@ -513,6 +524,7 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
       }
       if (c === '<' && text[i + 1] === '(') {
         // process substitution: its body parses as commands, and its output is a file name
+        out.fdInput = true;
         const e = matching(i + 2, '(', ')');
         if (e < 0) {
           out.unreadable = true;
@@ -551,6 +563,7 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
         continue;
       }
       const dup = c === '<' && text[i + 1] === '&';
+      if (c === '<' && text[i + 1] === '>') out.fdInput = true;
       i++;
       if (text[i] === '>' || text[i] === '&' || text[i] === '|') i++;
       skipNext = onStdin ? (dup ? 'indup' : 'in') : 'out';
@@ -563,9 +576,11 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
   for (const h of heredocs) h.desc.body ??= '';
   while (st.groups.length) closeGroup(st, st.groups.pop(), null);
   flush(st);
-  if (depth === 0 && out.unknownStdin) {
+  if (depth === 0 && (out.unknownStdin || out.fdInput)) {
     for (const c of out.commands) {
-      if (c.readsStdin) c.stdinDyn ??= 'shell';
+      if (c.operandUnproven) c.stdinDyn ??= 'shell';
+      else if (!out.unknownStdin) continue;
+      else if (c.readsStdin) c.stdinDyn ??= 'shell';
       else if (c.isSink) c.stdinDyn ??= 'sink';
     }
   }
@@ -756,17 +771,24 @@ function feedShell(cmd, d, depth, out) {
 }
 
 // The script operand of a shell, `source` or `.`. A process substitution is a literal or an
-// unknown source. Only a plain path is a file: no expansion, no `~`, no `..`, and not under
-// /dev, /proc or /sys. Anything else could name a descriptor or a pseudo-file (`/dev/stdin`,
-// `/dev//stdin`, `../../dev/stdin`, `/proc/self/fd/0`), so its source is unknown. A symlink
-// in the working directory is not followed.
+// unknown source. Any other operand is a file, as for any command, unless the shell can reach a
+// descriptor through it: `sh /dev/stdin`, `sh dev/stdin` with the working directory at `/`,
+// `sh ~/../../dev/fd/0`. So an operand that is not provably a file (an absolute path with no
+// expansion and no `..`, outside /dev, /proc and /sys) is read as stdin text when the shell has
+// a live stdin, and it is unknown when the command line opens another input descriptor
+// (`3<`, `<(...)`, `exec <`, `coproc`). With no stdin and no such descriptor it is a file.
 function scriptSource(cmd, idx, word, own, st, depth, out) {
-  if (word.ps) register(st, null, () => feedShell(cmd, resolveDesc(word.ps), depth, out));
-  else if (!plainPath(word)) register(st, null, () => feedShell(cmd, DYN, depth, out));
+  if (word.ps) {
+    register(st, null, () => feedShell(cmd, resolveDesc(word.ps), depth, out));
+    return;
+  }
+  if (provenFile(word)) return;
+  cmd.operandUnproven = true;
+  register(st, own, (d) => feedShell(cmd, d, depth, out));
 }
-function plainPath(word) {
-  if (word.dyn || !/^[A-Za-z0-9_@%+=:,./-]+$/.test(word.s)) return false;
+function provenFile(word) {
+  if (word.dyn || !word.s.startsWith('/')) return false;
   const segs = word.s.split('/').filter((x) => x !== '' && x !== '.');
-  if (segs.includes('..')) return false;
-  return !(word.s.startsWith('/') && ['dev', 'proc', 'sys'].includes(segs[0]));
+  if (segs.includes('..') || segs.some((x) => x.startsWith('~'))) return false;
+  return !['dev', 'proc', 'sys'].includes(segs[0]);
 }

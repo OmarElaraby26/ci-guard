@@ -63,7 +63,7 @@ function resolveDesc(d) {
   for (let g = 0; d && g < 16; g++) {
     if (d.kind === "pass") d = d.from ?? DYN;
     else if (d.kind === "heredoc") {
-      if (d.body === null || !d.quoted && /[$`]/.test(d.body)) return DYN;
+      if (d.body === null || !d.quoted && /[$`\\]/.test(d.body)) return DYN;
       return textDesc(d.body);
     } else return d;
   }
@@ -260,7 +260,14 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
         j++;
       } else {
         if (ch === open) d++;
-        else if (ch === close && --d === 0) return j;
+        else if (ch === close) {
+          const seg = open === "(" ? text.slice(start, j) : "";
+          const cases = (seg.match(/(^|[;&|(\n]|\bthen\b|\bdo\b|\belse\b)\s*case\s+\S+\s+in\b/g) ?? []).length;
+          const esacs = (seg.match(/(^|[\s;&|)])esac(?![\w])/g) ?? []).length;
+          if (cases > esacs) {
+            if (/(?:\bin\b|;;&?|;&)\s*\([^()]*$/.test(seg)) d--;
+          } else if (--d === 0) return j;
+        }
         j++;
       }
     }
@@ -452,6 +459,7 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
         cur = null;
       } else endWord();
       const onStdin = c === "<" && (fd === "" || fd === "0");
+      if (c === "<" && !onStdin) out.fdInput = true;
       if (c === "<" && text[i + 1] === "<" && text[i + 2] === "<") {
         i += 3;
         skipNext = onStdin ? "here" : "out";
@@ -476,6 +484,7 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
         continue;
       }
       if (c === "<" && text[i + 1] === "(") {
+        out.fdInput = true;
         const e = matching(i + 2, "(", ")");
         if (e < 0) {
           out.unreadable = true;
@@ -513,6 +522,7 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
         continue;
       }
       const dup = c === "<" && text[i + 1] === "&";
+      if (c === "<" && text[i + 1] === ">") out.fdInput = true;
       i++;
       if (text[i] === ">" || text[i] === "&" || text[i] === "|") i++;
       skipNext = onStdin ? dup ? "indup" : "in" : "out";
@@ -525,9 +535,11 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
   for (const h of heredocs) h.desc.body ??= "";
   while (st.groups.length) closeGroup(st, st.groups.pop(), null);
   flush(st);
-  if (depth === 0 && out.unknownStdin) {
+  if (depth === 0 && (out.unknownStdin || out.fdInput)) {
     for (const c of out.commands) {
-      if (c.readsStdin) c.stdinDyn ??= "shell";
+      if (c.operandUnproven) c.stdinDyn ??= "shell";
+      else if (!out.unknownStdin) continue;
+      else if (c.readsStdin) c.stdinDyn ??= "shell";
       else if (c.isSink) c.stdinDyn ??= "sink";
     }
   }
@@ -695,14 +707,19 @@ function feedShell(cmd, d, depth, out) {
   } else cmd.stdinDyn ??= "shell";
 }
 function scriptSource(cmd, idx, word, own, st, depth, out) {
-  if (word.ps) register(st, null, () => feedShell(cmd, resolveDesc(word.ps), depth, out));
-  else if (!plainPath(word)) register(st, null, () => feedShell(cmd, DYN, depth, out));
+  if (word.ps) {
+    register(st, null, () => feedShell(cmd, resolveDesc(word.ps), depth, out));
+    return;
+  }
+  if (provenFile(word)) return;
+  cmd.operandUnproven = true;
+  register(st, own, (d) => feedShell(cmd, d, depth, out));
 }
-function plainPath(word) {
-  if (word.dyn || !/^[A-Za-z0-9_@%+=:,./-]+$/.test(word.s)) return false;
+function provenFile(word) {
+  if (word.dyn || !word.s.startsWith("/")) return false;
   const segs = word.s.split("/").filter((x) => x !== "" && x !== ".");
-  if (segs.includes("..")) return false;
-  return !(word.s.startsWith("/") && ["dev", "proc", "sys"].includes(segs[0]));
+  if (segs.includes("..") || segs.some((x) => x.startsWith("~"))) return false;
+  return !["dev", "proc", "sys"].includes(segs[0]);
 }
 
 // src/plugin/args.js

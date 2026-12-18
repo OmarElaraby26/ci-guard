@@ -51,30 +51,70 @@ test('B1, N1: a text is a literal only if it has no backslash, except \n in a pr
   await passes("printf 'echo hi\\n' | sh");
 });
 
-test('B2, N2: the script operand of a shell is a plain path, or its source is unknown', async () => {
-  for (const p of [
+test('B2, N2, R1, R2: a script operand is read as stdin when stdin is live, and a file otherwise', async () => {
+  const operands = [
     '/dev/stdin', '/dev//stdin', '/dev/./stdin', '//dev/stdin', '/dev/fd/0', '/dev/fd/3', '/dev/tty', '/proc/self/fd/0', '/proc/self/fd/../fd/0', '/proc/1234/fd/0',
-    '/sys/kernel/x', '../../dev/stdin', '../../../dev/fd/0', '/dev/fd/../../self/fd/0', './../dev/stdin', '~/../../dev/stdin', '~/x.sh', '../x.sh', '$X', '"$X/y.sh"', '/proc/$$/fd/0', 'a/../b.sh',
-  ]) {
-    await denies(`echo '${READY}' | sh ${p}`);
+    '/sys/kernel/x', '../../dev/stdin', '../../../dev/fd/0', '/dev/fd/../../self/fd/0', './../dev/stdin', '~/../../dev/stdin', '$X', '"$X/y.sh"', '/proc/$$/fd/0',
+    'stdin', 'dev/stdin', '0', 'script.sh', './script.sh', '/tmp/../dev/stdin',
+  ];
+  for (const p of operands) {
+    // a fed stdin that is not a literal is unknown
     await denies(`sh ${p} < cmds.txt`);
-    await denies(`bash -- ${p}`);
+    await denies(`cat f | bash -- ${p}`);
+    // a literal stdin is parsed as text, so the approval applies
+    await needs(`echo '${READY}' | sh ${p}`, 'ready');
   }
-  await denies('echo x | source -- /dev/stdin');
-  await denies('echo x | . -- /dev//stdin');
-  await denies('echo x | source ../../dev/stdin');
-  await denies('. ~/.bashrc');
+  await denies('echo x | source -- /dev/stdin < f');
+  await denies('echo x | . -- /dev//stdin < f');
+  await denies(`cd /dev && curl x | bash stdin`);
+  await needs(`cd / && echo '${READY}' | sh dev/stdin`, 'ready');
+  await needs(`echo '${READY}' | source -- /dev/stdin`, 'ready');
+  await needs(`echo '${READY}' | . /dev//stdin`, 'ready');
+  // another input descriptor on the line makes an operand that is not a proven file unknown
   await denies(`bash /dev/fd/3 3<<< '${READY}'`);
   await denies('sh /dev/fd/3 3< cmds.txt');
-  // a plain path is a script file, as before
-  await passes('sh dev/stdin');
-  await passes('sh ./dev/stdin');
-  await passes('sh /tmp/script.sh');
-  await passes('sh ./scripts/build.sh');
-  await passes('bash scripts/build.sh --fast');
-  await passes('source -- ./env.sh');
-  await passes('source .venv/bin/activate');
-  await passes('. ./env.sh');
+  await denies(`cd /dev && bash fd/3 3<<< 'echo hi'`);
+  await denies('cd /dev && bash fd/3 3< cmds.txt');
+  await denies('sh script.sh <(echo hi)');
+  await denies('exec 3< cmds.txt; sh script.sh');
+  await denies('sh ~/x.sh 3<> f');
+  // a shell with no live stdin and no other input descriptor runs a file, as before
+  for (const c of [
+    'source ~/.venv/bin/activate && pytest',
+    '. ~/.nvm/nvm.sh && nvm use 20',
+    '. "$NVM_DIR/nvm.sh"',
+    'source "$HOME/.cargo/env"',
+    'source "$VIRTUAL_ENV/bin/activate"',
+    'source ~/.bashrc',
+    'source ../env.sh',
+    'bash ../scripts/setup.sh',
+    'cd sub && bash ../run.sh',
+    'bash ~/bin/tool.sh',
+    'bash "$(git rev-parse --show-toplevel)/scripts/lint.sh"',
+    'source "$(dirname "$0")/lib.sh"',
+    'for f in scripts/*.sh; do bash "$f"; done',
+    'sh "$script"',
+    'bash "scripts/my script.sh"',
+    'sh scripts/my\\ script.sh',
+    'sh /dev/null',
+    'sh dev/stdin',
+    'sh ./dev/stdin',
+    'sh /tmp/script.sh',
+    'sh ./scripts/build.sh',
+    'bash scripts/build.sh --fast',
+    'source -- ./env.sh',
+    'source .venv/bin/activate',
+    '. ./env.sh',
+    'sh ./scripts/build.sh | tee build.log',
+    'sh script.sh > out.txt 2>&1',
+    'bash /usr/local/bin/tool.sh < /dev/null',
+  ]) {
+    await passes(c);
+  }
+  // an absolute path that is provably a file keeps its stdin as it is
+  await passes('bash /opt/tool/run.sh < input.txt');
+  await passes('cat data | bash /usr/local/bin/tool.sh');
+  await passes('sh /tmp/x.sh 3< cmds.txt');
 });
 
 test('B3, N3: exec with an input redirect makes every stdin-reading shell in the command unknown', async () => {
@@ -104,7 +144,7 @@ test('B3, N3: exec with an input redirect makes every stdin-reading shell in the
     await denies(c);
   }
   // redirects of other descriptors, /dev/null, and exec with a command are not a source
-  await passes('exec 3< cmds.txt; sh script.sh');
+  await passes('exec 3< cmds.txt; sh -c "echo hi"');
   await passes('exec < /dev/null; sh');
   await passes('exec >log 2>&1; ls');
   await passes('exec 2>&1; sh -c "echo hi"');
@@ -149,6 +189,34 @@ test('B5, N4: coproc in any form makes every stdin-reading shell in the command 
   await passes('coproc grep x');
 });
 
+test('R3: an unquoted here-doc body with a backslash is not a literal', async () => {
+  for (const c of [
+    'sh <<EOF\ng\\\nh pr ready 42\nEOF',
+    "sh <<EOF\necho \\'; gh pr ready 42; echo \\'\nEOF",
+    "bash <<-EOF\n\techo \\'; gh pr ready 42; echo \\'\n\tEOF",
+    "cat <<EOF | sh\necho \\'; gh pr ready 42; echo \\'\nEOF",
+    'sh <<EOF\necho a\\\\b\nEOF',
+  ]) {
+    await denies(c);
+  }
+  // a quoted delimiter keeps the body raw, so the gate and the shell read the same text
+  await needs(`sh <<'EOF'\n${READY}\nEOF`, 'ready');
+  await needs(`sh <<"EOF"\necho a\\\\b\n${READY}\nEOF`, 'ready');
+  await passes('sh <<EOF\necho hi\nEOF');
+});
+
+test('R4: a case in a process substitution is analysed', async () => {
+  await needs(`cat <(case x in x) ${READY};; esac)`, 'ready');
+  await needs(`echo hi | tee >(case x in x) ${READY};; esac)`, 'ready');
+  await needs(`cat <(echo a; case x in (x) ${READY};; esac)`, 'ready');
+  await needs(`diff <(case x in a|b) echo 1;; x) ${READY};; esac) f`, 'ready');
+  await denies('echo hi | tee >(case x in x) sh;; esac)');
+  await denies('echo hi | tee >(if true; then case x in x) sh;; esac; fi)');
+  await passes('cat <(case x in x) echo a;; esac)');
+  await passes('echo $(grep case f | wc -l)');
+  await passes('diff <(echo case) <(echo case)');
+});
+
 test('the common agent commands that pipe, redirect or substitute are not denied', async () => {
   for (const c of [
     'git log --oneline | less',
@@ -173,7 +241,6 @@ test('the common agent commands that pipe, redirect or substitute are not denied
     'echo done 2>&1 | tee run.log',
     'bash -c "ls | wc -l"',
     'sh ./scripts/build.sh | tee build.log',
-    'bash script.sh < input.txt',
     'sh -c "echo hi" < /dev/null',
     'mapfile -t a < f.txt',
     'read -r x < f.txt',
@@ -182,6 +249,14 @@ test('the common agent commands that pipe, redirect or substitute are not denied
     'docker logs c 2>&1 | tail',
     'tee >(cat > a) < in.txt > /dev/null',
     'comm -12 <(sort a) <(sort b)',
+    'sudo apt-get update | tail -3',
+    'git status --short | grep M',
+    'xargs -n1 echo < list.txt',
+    'ssh host "cat > f" < in.txt',
+    'gzip -dc f.gz | tar -x',
+    'git ls-files | xargs wc -l',
+    'exec > >(tee log) 2>&1',
+    'exec < list.txt; while read f; do echo "$f"; done',
     'source ./venv/bin/activate && pip list',
     'bash ./scripts/deploy.sh --env prod',
     'echo hi | (cat)',
