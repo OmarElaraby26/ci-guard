@@ -46,8 +46,14 @@ for (const name of ['guard', 'summary']) {
 
 // The Claude Code plugin entrypoint. It bundles the shell parser `unbash` (AgDR-0005), so the
 // licence notice ships next to it.
-const plugin = await build({
+// `import.meta.url` is the location of the bundle: the timed parse starts a worker on the bundle itself.
+const pluginBundle = {
   ...common,
+  define: { 'import.meta.url': '__ciGuardUrl' },
+  banner: { js: "const __ciGuardUrl = require('node:url').pathToFileURL(__filename).href;" },
+};
+const plugin = await build({
+  ...pluginBundle,
   entryPoints: ['src/plugin/main.js'],
   outfile: 'plugin/dist/index.cjs',
 });

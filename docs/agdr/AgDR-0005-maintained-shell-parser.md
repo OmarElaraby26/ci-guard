@@ -181,7 +181,7 @@ Measured on 2026-12-20, 100 interleaved runs per case, after the machine load fe
 |------|-----------------------|-------|
 | Typical `git add ... && git commit ... && git push` | p50 75 ms, p95 115 ms | p50 89 ms, p95 131 ms |
 | Commit with a here-doc substitution | p50 83 ms, p95 201 ms | p50 97 ms, p95 202 ms |
-| The worst family at the opener cap (256 `$(<<` openers, see addendum 4) | not measured | p50 207 ms, p95 310 ms |
+| A heavy text at the opener cap (256 `$(<<` openers, then a worker, see addendum 5) | not measured | p50 284 ms, p95 308 ms |
 | 60,000 characters, 30,000 commands (near the text cap) | not measured | p50 270 ms, p95 379 ms |
 
 The build grows `plugin/dist/index.cjs` from 71,648 to about 302,000 bytes, plus 971 bytes of `licenses.txt`. This is about 231 KB. All targets hold.
@@ -299,7 +299,7 @@ Rex reviewed PR #32 at bc12572 and found no regression against the base. Four bl
 - B1, the PR title and body described the AgDR-only phase. Both are rewritten.
 - B2, `/usr/bin/$X` (a literal directory and an expanded program name) was not caught. All four shells ran it with `X=env`. The rule is now: when the part of the command name after the last `/` holds an expansion, the name is denied with `E-dynname`, because the program can be a guarded command or a wrapper. When that part is literal (`$HOME/bin/tool`, `$D/gh`), the program is known and the name is read with the expansions empty, so the wrapper list and the rules see it. This replaces the rule of Addendum 1 that read `zz$X` as `zz`. `zz$X a` is now denied too. The shapes `dyn-path-name`, `dyn-rel-name`, `dyn-dir-literal-name`, `dyn-split-name` and `dyn-name-tail` are in `shapes-b.js`.
 - B3, the CI runner's `bash` is 5.3.9, so bash 5.2 was not tested there. The job now builds bash 5.2.21 and 5.3.0 from the GNU source, each with its pinned SHA-256 (`c8e31bdc59b69aaffc5b36509905ba3e5cbb12747091d27b4b977f078560d5b8` and `0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba`) and the GNU signature check. Both are separate required shells. The harness fails when a shell version line does not hold the expected text.
-- B4 (the cap and the figures are superseded by addendum 4), the opener cap counted only `$(`, so a long run of unclosed `<(` took about 1.4 s. The cap now counts `$(`, `<(` and `>(` together (512). The parser cost for each of these three, and for the mix, is 11 to 33 ms at the cap (median of 7 runs). Backtick runs and `${` runs are not quadratic: a 64 KiB text of backticks parses in 45 ms. The worst case measured in the parser at the caps is 107 ms. Through the whole hook the p95 at the cap is 239 ms. Both are under the 500 ms budget.
+- B4 (the cap and the figures are superseded by addendum 4, and the time bound by addendum 5), the opener cap counted only `$(`, so a long run of unclosed `<(` took about 1.4 s. The cap now counts `$(`, `<(` and `>(` together (512). The parser cost for each of these three, and for the mix, is 11 to 33 ms at the cap (median of 7 runs). Backtick runs and `${` runs are not quadratic: a 64 KiB text of backticks parses in 45 ms. The worst case measured in the parser at the caps is 107 ms. Through the whole hook the p95 at the cap is 239 ms. Both are under the 500 ms budget.
 
 ## Addendum 4: review 6431080650 (B5)
 
@@ -311,6 +311,37 @@ Rex found that unclosed here-doc openers `<<` were not in the opener cap and tha
 - Through the whole hook (`run.sh bash-gate`, 30 runs): 256 `$(<<` openers p50 207 ms, p95 310 ms, maximum 367 ms. 30,000 commands p50 248 ms, p95 310 ms. 64 KiB of `<` p50 108 ms, p95 146 ms. The machine is shared, so single maxima vary. All p95 values are under the 500 ms budget.
 - Tests: `test/plugin/syntax.test.js` checks that `<<` and `$(<<` runs over the cap are denied with `E-toolong`, and that here-strings (`<<<`) do not count.
 - The first CI run for this fix is the proof for the four shells. Local fuzz on the fixed seeds 1, 2, 3, 47 and 48: 0 hidden commands in bash 5.2.21, bash 5.3.0, dash and busybox `ash`.
+
+## Addendum 5: review 6431335288 (B5, the time bound)
+
+Rex showed that a cap on the opener count bounds the count and not the time. The cost of the parser also grows with the text after the openers. At 64 KiB, 128 `$(<<` pairs plus filler take 7.1 to 8.7 s in the parser (5.0 s through the hook, against 6 ms for the base). 256 plain `$(` plus filler take about 500 ms. All of these were denied, so none was fail-open, but they broke the 500 ms budget of condition 7. The 176 ms figure of addendum 4 was wrong for texts with filler.
+
+The fix bounds the time, not the counts. This is the standard pattern for untrusted input with super-linear worst cases: run the parse where it can be killed.
+
+- A parse on the main thread cannot be interrupted. So a text that is not provably cheap is parsed in a `worker_threads` Worker under a hard deadline (`src/plugin/timed-parse.js`). The main thread blocks in `Atomics.wait` with a timeout. The worker posts the tree through a message port, wakes the caller, and ends. The caller reads the tree with `receiveMessageOnPort`, so the text is parsed once. On the deadline, the caller calls `terminate()` and the gate denies with `E-toolong`. A first version parsed again in the main thread after the worker, and a cold main thread took longer than the worker: the sweep showed 595 ms. Posting the tree removed the second parse.
+- Fast path. A text of at most 16 KiB with at most 16 openers parses in the main thread. For these texts the measured worst case is 31 ms (steady state) and 99 ms (first parse in the process). A typical command (about 90 characters) always takes this path.
+- Deadline. The budget is 500 ms. A hook call without a worker takes about 100 ms at p50 and 140 ms at p95. A worker costs about 50 ms to start. The deadline is 200 ms, so the worst call is about 350 to 400 ms. A first value of 250 ms gave a maximum of 465 ms, too close to the budget.
+- The caps stay as cheap pre-filters: a text over a cap never reaches a worker.
+- The built plugin has one file. The worker runs the bundle itself: `index.cjs` imports `parse-worker.js` first, and in a worker that module parses, posts the result and ends the thread before the entrypoint runs. Bundle size is unchanged by the worker (305 KB).
+- A legitimate text over the fast path whose parse takes more than 200 ms (for example a loaded machine and a very long text) is denied. This is a false denial that fails closed, and the reason says to shorten the command.
+
+Measurements through the real `run.sh bash-gate` path (20 runs each, shared machine):
+
+| Text | p50 | p95 | Maximum | Result |
+|------|-----|-----|---------|--------|
+| Typical command (fast path) | 92 ms | 143 ms | 144 ms | allow |
+| Benign 30 KiB here-doc (worker, finishes) | 158 ms | 187 ms | 200 ms | allow |
+| Benign 60 KiB here-doc (worker, finishes) | 153 ms | 182 ms | 205 ms | allow |
+| 17 openers (worker, finishes) | 157 ms | 166 ms | 173 ms | allow |
+| 128 `$(<<` pairs and 64 KiB of filler | 303 ms | 323 ms | 339 ms | `E-toolong` |
+| 256 `$(` and 64 KiB of filler | 290 ms | 302 ms | 318 ms | `E-toolong` |
+| 256 `<(` and 64 KiB of filler | 306 ms | 371 ms | 380 ms | `E-toolong` |
+| 128 `$(<<` pairs, no filler | 284 ms | 308 ms | 319 ms | `E-toolong` |
+| Sweep of 8 sizes and 3 token shapes, p90 of the worst | | 307 ms | | |
+
+The worst case through the whole hook is 380 ms. Worker spawn and the message cost about 60 ms on top of the typical call (a benign 30 KiB text costs 158 ms p50 against 92 ms).
+
+Tests (`test/plugin/syntax.test.js`): four heavy texts are denied within the budget (asserted below 1,000 ms, which leaves a margin for a loaded machine) and the worker ends each time (`exit` event). A typical command starts no worker. A text over a cap starts no worker. A benign text over the fast path is read and its command is found. The built hook denies a heavy text with `E-toolong`.
 
 ## Consequences (as built)
 

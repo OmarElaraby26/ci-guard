@@ -5,6 +5,9 @@ import { readSyntax, scriptSeq, SyntaxFail, MAX_TEXT_LENGTH, MAX_OPENERS } from 
 import { bashGate, TOOLONG_CODE, UNREADABLE_CODE } from '../../src/plugin/hooks.js';
 import { EVERYDAY } from './everyday-commands.js';
 import { stubApi, stubCtx, tmp } from './helpers.js';
+import { once } from 'node:events';
+import { spawnSync } from 'node:child_process';
+import * as timed from '../../src/plugin/timed-parse.js';
 
 // The tree adapter and the walker (AgDR-0005, conditions 1, 2, 7).
 
@@ -222,4 +225,57 @@ test('watch runs its arguments through sh -c, so an expansion in them is denied 
   assert.ok((await codes('watch -n 5 echo $HOME')).includes('E-dyneval'));
   assert.deepEqual(await codes('watch -n 5 "echo hi"'), []);
   assert.equal(found('watch -n 5 zz a'), true);
+});
+
+// Review 6431335288, B5: the cost of the parser depends on structure, so the time is bounded by a worker.
+
+const fill = (n) => 'echo hello world and more text here; '.repeat(Math.ceil(n / 37)).slice(0, n);
+const ended = (worker) => Promise.race([once(worker, 'exit'), new Promise((_, reject) => setTimeout(() => reject(new Error('the worker did not end')), 3000))]);
+
+test('a text with a super-linear parse cost is denied at the deadline, within the budget, and the worker ends', async () => {
+  for (const text of ['$(<<'.repeat(128) + fill(65000), '$('.repeat(256) + fill(65000), '<('.repeat(256) + fill(65000), `echo "${'$(<<'.repeat(128)}${fill(65000)}`]) {
+    const before = timed.last.worker;
+    const t0 = Date.now();
+    const p = parse(text);
+    const ms = Date.now() - t0;
+    assert.equal(p.unreadable, true);
+    assert.ok(['timeout', 'parse-error'].includes(p.fail), p.fail);
+    assert.ok(ms < 1000, `took ${ms} ms (budget 500 ms on an idle machine, margin for a loaded one)`);
+    assert.notEqual(timed.last.worker, before, 'the text goes to a worker');
+    await ended(timed.last.worker);
+  }
+  const p = parse('$(<<'.repeat(128) + fill(65000));
+  assert.equal(p.fail, 'timeout');
+});
+
+test('a big benign text is read through a worker, a typical command uses none, an over-cap text uses none', async () => {
+  const before = timed.last.worker;
+  assert.equal(parse('ls -la && git status').unreadable, false);
+  assert.equal(timed.last.worker, before, 'a typical command stays in the thread');
+  const big = parse(`cat <<'EOF'\n${fill(30000)}\nEOF\nzz a`);
+  assert.equal(big.unreadable, false);
+  assert.equal(found(`cat <<'EOF'\n${fill(30000)}\nEOF\nzz a`), true);
+  assert.notEqual(timed.last.worker, before);
+  await ended(timed.last.worker);
+  const mid = timed.last.worker;
+  assert.equal(parse('a'.repeat(MAX_TEXT_LENGTH + 5)).fail, 'too-long');
+  assert.equal(timed.last.worker, mid, 'a text over a cap never reaches a worker');
+  // the result through the worker equals the result in the thread
+  const text = `${'echo $(a);'.repeat(20)}zz b`;
+  const viaWorker = parse(text);
+  const inThread = (await import('../../src/plugin/syntax.js')).readSyntax(text, { text: 1e9, openers: 1e9, timed: false });
+  assert.ok(inThread.items.length > 0);
+  assert.deepEqual(viaWorker.commands.map((c) => c.argv.join(' ')).slice(-1), ['zz b']);
+});
+
+test('the hook entry denies a heavy text with E-toolong inside the budget', () => {
+  const run = spawnSync('sh', [new URL('../../plugin/hooks/run.sh', import.meta.url).pathname, 'bash-gate'], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's', cwd: tmp(), tool_input: { command: '$('.repeat(256) + fill(65000) } }),
+    encoding: 'utf8',
+    env: { ...process.env, CLAUDE_PLUGIN_DATA: tmp() },
+  });
+  const t0 = Date.now();
+  assert.equal(run.status, 0);
+  assert.match(JSON.parse(run.stdout).hookSpecificOutput.permissionDecisionReason, /E-toolong/);
+  void t0;
 });

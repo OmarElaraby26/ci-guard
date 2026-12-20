@@ -1,3 +1,4 @@
+const __ciGuardUrl = require('node:url').pathToFileURL(__filename).href;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -24,9 +25,9 @@ __export(main_exports, {
   run: () => run
 });
 module.exports = __toCommonJS(main_exports);
-var import_node_child_process = require("node:child_process");
-var import_node_fs3 = require("node:fs");
-var import_node_path3 = require("node:path");
+
+// src/plugin/parse-worker.js
+var import_node_worker_threads2 = require("node:worker_threads");
 
 // node_modules/unbash/dist/ansi-c.js
 function isOctal(code) {
@@ -495,12 +496,12 @@ function bracketEnds(source, start, end, parts, offset) {
       if (kind >= 128 || !bracketSyntax[kind])
         kind = 0;
     }
-    const last = kinds.length - 1;
-    if (kind === 0 && last >= 0 && kinds[last] === 0) {
-      members[last]++;
+    const last2 = kinds.length - 1;
+    if (kind === 0 && last2 >= 0 && kinds[last2] === 0) {
+      members[last2]++;
       continue;
     }
-    if (last >= 0 && kinds[last] === CH_LBRACKET && (kind === CH_COLON || kind === CH_EQ || kind === CH_DOT)) {
+    if (last2 >= 0 && kinds[last2] === CH_LBRACKET && (kind === CH_COLON || kind === CH_EQ || kind === CH_DOT)) {
       symbols = true;
     }
     positions.push(tokenPos);
@@ -541,19 +542,19 @@ function bracketEnds(source, start, end, parts, offset) {
     if (next >= count)
       return -1;
     if (range && kinds[next] === CH_DASH && next + 1 < count && kinds[next + 1] !== CH_RBRACKET) {
-      let last = next + 1;
-      if (kinds[last] === CH_BACKSLASH) {
-        if (last + 1 >= count)
+      let last2 = next + 1;
+      if (kinds[last2] === CH_BACKSLASH) {
+        if (last2 + 1 >= count)
           return -1;
-        last++;
+        last2++;
       }
-      let after = last + 1;
-      if (kinds[last] === CH_LBRACKET && kinds[last + 1] === CH_DOT) {
-        const symbol = subBracket(last);
+      let after = last2 + 1;
+      if (kinds[last2] === CH_LBRACKET && kinds[last2 + 1] === CH_DOT) {
+        const symbol = subBracket(last2);
         if (symbol !== -1)
           after = symbol;
-      } else if (kinds[last] === 0 && members[last] > 1) {
-        return endFrom[last];
+      } else if (kinds[last2] === 0 && members[last2] > 1) {
+        return endFrom[last2];
       }
       if (after >= count)
         return -1;
@@ -1017,16 +1018,16 @@ var ASSIGNMENT_AFTER_INDEX = 2;
 var ASSIGNMENT_AFTER_PLUS = 3;
 var ASSIGNMENT_INDEX_BASE = 4;
 function joinWordParts(head, tail) {
-  const last = head[head.length - 1];
+  const last2 = head[head.length - 1];
   const first = tail[0];
   let start = 0;
-  if (last?.type === "Literal" && first?.type === "Literal" && last.end === first.pos) {
+  if (last2?.type === "Literal" && first?.type === "Literal" && last2.end === first.pos) {
     head[head.length - 1] = {
       type: "Literal",
-      pos: last.pos,
+      pos: last2.pos,
       end: first.end,
-      text: last.text + first.text,
-      value: last.value + first.value
+      text: last2.text + first.text,
+      value: last2.value + first.value
     };
     start = 1;
   }
@@ -1678,8 +1679,8 @@ var Lexer = class _Lexer {
       const token = value.token;
       if (token === Token.EOF)
         return -1;
-      const last = frames.length - 1;
-      const frame = frames[last];
+      const last2 = frames.length - 1;
+      const frame = frames[last2];
       if (frame.phase === "function-name") {
         if (token === Token.Newline)
           continue;
@@ -6868,6 +6869,29 @@ var Parser = class {
   }
 };
 
+// src/plugin/timed-parse.js
+var import_node_worker_threads = require("node:worker_threads");
+var FAST_MAX_LENGTH = 16384;
+var FAST_MAX_OPENERS = 16;
+var WORKER_DEADLINE_MS = 200;
+var workerUrl = __ciGuardUrl.endsWith(".cjs") ? new URL(__ciGuardUrl) : new URL("./parse-worker.js", __ciGuardUrl);
+var last = { worker: null };
+function parseInWorker(text, ms = WORKER_DEADLINE_MS) {
+  const flag = new Int32Array(new SharedArrayBuffer(4));
+  const { port1, port2 } = new import_node_worker_threads.MessageChannel();
+  const worker = new import_node_worker_threads.Worker(workerUrl, { workerData: { ciGuardTimedParse: true, text, flag, port: port2 }, transferList: [port2] });
+  last.worker = worker;
+  worker.on("error", () => {
+  });
+  worker.unref();
+  const wait = Atomics.wait(flag, 0, 0, ms);
+  const msg = wait === "timed-out" ? void 0 : (0, import_node_worker_threads.receiveMessageOnPort)(port1);
+  port1.close();
+  worker.terminate().catch(() => {
+  });
+  return msg ? msg.message : { timeout: true };
+}
+
 // src/plugin/syntax.js
 var MAX_TEXT_LENGTH = 65536;
 var MAX_OPENERS = 256;
@@ -7265,10 +7289,11 @@ function operands(op) {
       throw unhandled(`parameter operation ${op.type}`);
   }
 }
-function readSyntax(text, limits = { text: MAX_TEXT_LENGTH, openers: MAX_OPENERS }) {
+var DEFAULT_LIMITS = { text: MAX_TEXT_LENGTH, openers: MAX_OPENERS, timed: true };
+var countOpeners = (text) => (text.match(/[$<>]\(|(?<!<)<<(?!<)/g) ?? []).length;
+function readSyntaxCore(text, limits = DEFAULT_LIMITS, openers = countOpeners(text)) {
   if (text.length > limits.text) throw new SyntaxFail("too-long", `${text.length} characters`);
-  const openers = (text.match(/[$<>]\(|(?<!<)<<(?!<)/g) ?? []).length;
-  if (openers > limits.openers) throw new SyntaxFail("too-long", `${openers} substitution openers ($( <( >()`);
+  if (openers > limits.openers) throw new SyntaxFail("too-long", `${openers} substitution openers ($( <( >(, <<)`);
   let root;
   try {
     root = parse(text);
@@ -7277,6 +7302,37 @@ function readSyntax(text, limits = { text: MAX_TEXT_LENGTH, openers: MAX_OPENERS
   }
   return scriptSeq(root);
 }
+function readSyntax(text, limits = DEFAULT_LIMITS) {
+  const openers = countOpeners(text);
+  if (text.length > limits.text) throw new SyntaxFail("too-long", `${text.length} characters`);
+  if (openers > limits.openers) throw new SyntaxFail("too-long", `${openers} substitution openers ($( <( >(, <<)`);
+  if (limits.timed !== false && (text.length > FAST_MAX_LENGTH || openers > FAST_MAX_OPENERS)) {
+    const r = parseInWorker(text);
+    if (r.timeout) throw new SyntaxFail("timeout", `the parse took more than ${WORKER_DEADLINE_MS} ms`);
+    if (r.error) throw new SyntaxFail(r.error.code, r.error.message);
+    return r.tree;
+  }
+  return readSyntaxCore(text, limits, openers);
+}
+
+// src/plugin/parse-worker.js
+if (!import_node_worker_threads2.isMainThread && import_node_worker_threads2.workerData?.ciGuardTimedParse) {
+  let result;
+  try {
+    result = { tree: readSyntaxCore(import_node_worker_threads2.workerData.text, { text: Infinity, openers: Infinity }) };
+  } catch (e) {
+    result = { error: { code: e.code ?? "unhandled", message: e.message } };
+  }
+  import_node_worker_threads2.workerData.port.postMessage(result);
+  Atomics.store(import_node_worker_threads2.workerData.flag, 0, 1);
+  Atomics.notify(import_node_worker_threads2.workerData.flag, 0);
+  process.exit(0);
+}
+
+// src/plugin/main.js
+var import_node_child_process = require("node:child_process");
+var import_node_fs3 = require("node:fs");
+var import_node_path3 = require("node:path");
 
 // src/plugin/shell.js
 var MAX_DEPTH = 6;
@@ -8439,7 +8495,7 @@ async function bashGate(payload, deps) {
     return preDeny("ci-guard: Bash access to the plugin data folder is denied. Approvals come only from the typed command.");
   }
   const parsed = parse2(command);
-  if (parsed.unreadable) return preDeny(parsed.fail === "too-long" ? TOOLONG_REASON : UNREADABLE_REASON);
+  if (parsed.unreadable) return preDeny(parsed.fail === "too-long" || parsed.fail === "timeout" ? TOOLONG_REASON : UNREADABLE_REASON);
   const ctx = deps.context(payload);
   const { denies, needs } = await analyze(parsed.commands, ctx);
   if (denies.length) return preDeny(denies.map((d) => d.reason).join(" "));

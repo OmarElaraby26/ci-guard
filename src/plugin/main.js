@@ -5,6 +5,7 @@
  * code other than 0 or 2 would be a non-blocking error in Claude Code, so
  * every path here ends in exit 0 with a decision, or exit 2.
  */
+import './parse-worker.js'; // first: in a parse worker it runs the parse and ends the thread
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';

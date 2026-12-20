@@ -50,7 +50,7 @@ export async function bashGate(payload, deps) {
   const parsed = parse(command);
   // Fail closed (#27): a command the parser cannot read may hold a gated command, so no other
   // rule can vouch for it. This check comes before every other rule.
-  if (parsed.unreadable) return preDeny(parsed.fail === 'too-long' ? TOOLONG_REASON : UNREADABLE_REASON);
+  if (parsed.unreadable) return preDeny(parsed.fail === 'too-long' || parsed.fail === 'timeout' ? TOOLONG_REASON : UNREADABLE_REASON);
   const ctx = deps.context(payload);
   const { denies, needs } = await analyze(parsed.commands, ctx);
   if (denies.length) return preDeny(denies.map((d) => d.reason).join(' '));
