@@ -3,7 +3,7 @@
  * Each takes the parsed payload and a `deps` object (real in main.js, stubs
  * in tests) and returns the JSON the hook prints, or null to allow.
  */
-import { parse } from './shell.js';
+import { parseGuarded } from './guarded-parse.js';
 import { analyze } from './rules.js';
 import { claim, writeRecord, ACTIONS } from './approvals.js';
 import { spawnerPair } from './procbind.js';
@@ -40,6 +40,10 @@ export const TOOLONG_CODE = 'E-toolong';
 export const TOOLONG_REASON =
   `ci-guard ${TOOLONG_CODE}: this shell command is too long or holds too many \`$(\` substitutions for the gate to read in time, so it cannot tell whether it runs a guarded command. Denied, not allowed. Shorten it, or write the script to a file and run the file.`;
 
+export const WORKER_CODE = 'E-worker';
+export const WORKER_REASON =
+  `ci-guard ${WORKER_CODE}: the gate could not run its parse worker for this long shell command (the worker did not start, crashed or sent no result), so it cannot tell whether the command runs a guarded command. Denied, not allowed. Try again, shorten the command, or write the script to a file and run the file.`;
+
 export async function bashGate(payload, deps) {
   const command = payload?.tool_input?.command;
   if (typeof command !== 'string') return null;
@@ -47,10 +51,10 @@ export async function bashGate(payload, deps) {
   if (dataDir && command.includes(dataDir)) {
     return preDeny('ci-guard: Bash access to the plugin data folder is denied. Approvals come only from the typed command.');
   }
-  const parsed = parse(command);
+  const parsed = parseGuarded(command, deps.parseOptions);
   // Fail closed (#27): a command the parser cannot read may hold a gated command, so no other
   // rule can vouch for it. This check comes before every other rule.
-  if (parsed.unreadable) return preDeny(parsed.fail === 'too-long' || parsed.fail === 'timeout' ? TOOLONG_REASON : UNREADABLE_REASON);
+  if (parsed.unreadable) return preDeny(parsed.fail === 'too-long' || parsed.fail === 'timeout' ? TOOLONG_REASON : parsed.fail === 'worker' ? WORKER_REASON : UNREADABLE_REASON);
   const ctx = deps.context(payload);
   const { denies, needs } = await analyze(parsed.commands, ctx);
   if (denies.length) return preDeny(denies.map((d) => d.reason).join(' '));

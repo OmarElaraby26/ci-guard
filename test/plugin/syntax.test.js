@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parse, basename } from '../../src/plugin/shell.js';
 import { readSyntax, scriptSeq, SyntaxFail, MAX_TEXT_LENGTH, MAX_OPENERS } from '../../src/plugin/syntax.js';
-import { bashGate, TOOLONG_CODE, UNREADABLE_CODE } from '../../src/plugin/hooks.js';
+import { bashGate, TOOLONG_CODE, UNREADABLE_CODE, WORKER_CODE } from '../../src/plugin/hooks.js';
+import { parseGuarded } from '../../src/plugin/guarded-parse.js';
 import { EVERYDAY } from './everyday-commands.js';
 import { stubApi, stubCtx, tmp } from './helpers.js';
 import { once } from 'node:events';
@@ -227,55 +228,122 @@ test('watch runs its arguments through sh -c, so an expansion in them is denied 
   assert.equal(found('watch -n 5 zz a'), true);
 });
 
-// Review 6431335288, B5: the cost of the parser depends on structure, so the time is bounded by a worker.
+// Reviews 6431335288 and 6431630207 (B5 to B8): one worker per hook call, one deadline, fail closed.
+// No test here reads the wall clock. A deadline test uses a 1 ms deadline against a text that takes
+// hundreds of milliseconds. A success test uses a deadline of 20 seconds.
 
 const fill = (n) => 'echo hello world and more text here; '.repeat(Math.ceil(n / 37)).slice(0, n);
-const ended = (worker) => Promise.race([once(worker, 'exit'), new Promise((_, reject) => setTimeout(() => reject(new Error('the worker did not end')), 3000))]);
+const ended = (worker) => Promise.race([once(worker, 'exit'), new Promise((_, reject) => setTimeout(() => reject(new Error('the worker did not end')), 15000))]);
+const HEAVY = ['$(<<'.repeat(128) + fill(65000), '$('.repeat(256) + fill(65000), '<('.repeat(256) + fill(65000), `echo "${'$(<<'.repeat(128)}${fill(65000)}`];
+const GENEROUS = { startMs: 20000, parseMs: 20000 };
 
-test('a text with a super-linear parse cost is denied at the deadline, within the budget, and the worker ends', async () => {
-  for (const text of ['$(<<'.repeat(128) + fill(65000), '$('.repeat(256) + fill(65000), '<('.repeat(256) + fill(65000), `echo "${'$(<<'.repeat(128)}${fill(65000)}`]) {
+test('a heavy text is denied when the parse deadline ends, and the worker ends', async () => {
+  for (const text of HEAVY) {
     const before = timed.last.worker;
-    const t0 = Date.now();
-    const p = parse(text);
-    const ms = Date.now() - t0;
+    const p = parseGuarded(text, { startMs: 20000, parseMs: 1 });
     assert.equal(p.unreadable, true);
-    assert.ok(['timeout', 'parse-error'].includes(p.fail), p.fail);
-    assert.ok(ms < 1000, `took ${ms} ms (budget 500 ms on an idle machine, margin for a loaded one)`);
+    assert.equal(p.fail, 'timeout');
     assert.notEqual(timed.last.worker, before, 'the text goes to a worker');
     await ended(timed.last.worker);
   }
-  const p = parse('$(<<'.repeat(128) + fill(65000));
-  assert.equal(p.fail, 'timeout');
 });
 
-test('a big benign text is read through a worker, a typical command uses none, an over-cap text uses none', async () => {
+test('a benign text over the fast path is read through one worker, a light text and an over-cap text use none', async () => {
   const before = timed.last.worker;
-  assert.equal(parse('ls -la && git status').unreadable, false);
+  assert.equal(parseGuarded('ls -la && git status').unreadable, false);
   assert.equal(timed.last.worker, before, 'a typical command stays in the thread');
-  const big = parse(`cat <<'EOF'\n${fill(30000)}\nEOF\nzz a`);
-  assert.equal(big.unreadable, false);
-  assert.equal(found(`cat <<'EOF'\n${fill(30000)}\nEOF\nzz a`), true);
+  const big = `cat <<'EOF'\n${fill(30000)}\nEOF\nzz a`;
+  const p = parseGuarded(big, GENEROUS);
+  assert.equal(p.unreadable, false);
+  assert.equal(p.commands.some((c) => c.argv[0] === 'zz'), true);
   assert.notEqual(timed.last.worker, before);
   await ended(timed.last.worker);
   const mid = timed.last.worker;
-  assert.equal(parse('a'.repeat(MAX_TEXT_LENGTH + 5)).fail, 'too-long');
+  assert.equal(parseGuarded('a'.repeat(MAX_TEXT_LENGTH + 5)).fail, 'too-long');
   assert.equal(timed.last.worker, mid, 'a text over a cap never reaches a worker');
-  // the result through the worker equals the result in the thread
+  // the answer of the worker equals the answer in the thread
   const text = `${'echo $(a);'.repeat(20)}zz b`;
-  const viaWorker = parse(text);
-  const inThread = (await import('../../src/plugin/syntax.js')).readSyntax(text, { text: 1e9, openers: 1e9, timed: false });
-  assert.ok(inThread.items.length > 0);
-  assert.deepEqual(viaWorker.commands.map((c) => c.argv.join(' ')).slice(-1), ['zz b']);
+  const viaWorker = parseGuarded(text, GENEROUS);
+  assert.deepEqual(viaWorker.commands, parse(text, 0, { commands: [], unreadable: false, heavyOk: true }).commands);
 });
 
-test('the hook entry denies a heavy text with E-toolong inside the budget', () => {
-  const run = spawnSync('sh', [new URL('../../plugin/hooks/run.sh', import.meta.url).pathname, 'bash-gate'], {
-    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's', cwd: tmp(), tool_input: { command: '$('.repeat(256) + fill(65000) } }),
-    encoding: 'utf8',
-    env: { ...process.env, CLAUDE_PLUGIN_DATA: tmp() },
+test('one worker serves the whole hook call: nested texts share it (B6)', () => {
+  let started = 0;
+  const factory = (url, options) => {
+    started++;
+    return timed.defaultFactory(url, options);
+  };
+  const nested = `bash -c 'bash -c "bash -c \\"echo $(a);zz b\\""'; ${'echo $(a);'.repeat(20)}`;
+  const p = parseGuarded(nested, { ...GENEROUS, factory });
+  assert.equal(started, 1);
+  assert.equal(p.unreadable, false);
+  assert.equal(p.commands.some((c) => c.argv[0] === 'zz'), true);
+});
+
+test('a nested text that is heavy is denied outside the worker', () => {
+  const inner = 'echo $(a);'.repeat(20);
+  const text = `bash -c '${inner} zz'`;
+  assert.equal(parse(text).fail, 'too-long');
+  assert.equal(parse(text, 0, { commands: [], unreadable: false, heavyOk: true }).unreadable, false);
+});
+
+test('a worker that cannot start, does not become ready, does not answer or crashes denies (B7)', async () => {
+  const text = `${'echo $(a);'.repeat(20)}zz b`;
+  const failing = (factory, options = {}) => parseGuarded(text, { startMs: 40, parseMs: 40, ...options, factory });
+  // the thread limit: the constructor throws
+  const spawn = failing(() => {
+    throw Object.assign(new Error('Initialization failed'), { code: 'ERR_WORKER_INIT_FAILED' });
   });
-  const t0 = Date.now();
-  assert.equal(run.status, 0);
-  assert.match(JSON.parse(run.stdout).hookSpecificOutput.permissionDecisionReason, /E-toolong/);
-  void t0;
+  assert.equal(spawn.unreadable, true);
+  assert.equal(spawn.fail, 'worker');
+  assert.match(spawn.failDetail, /ERR_WORKER_INIT_FAILED/);
+  const resource = failing(() => {
+    throw Object.assign(new Error('out of memory'), { code: 'ERR_WORKER_OUT_OF_MEMORY' });
+  });
+  assert.equal(resource.fail, 'worker');
+  // never ready: the worker object exists and stays silent
+  let terminated = 0;
+  const silent = () => ({ on() {}, unref() {}, terminate: () => (terminated++, Promise.resolve()) });
+  const start = failing(silent);
+  assert.equal(start.fail, 'worker');
+  assert.match(start.failDetail, /start/);
+  assert.equal(terminated, 1, 'the worker is terminated');
+  // ready, then silent: the parse deadline ends, which is a timeout verdict
+  const ready = failing((url, o) => (Atomics.store(o.workerData.flag, 1, 1), silent()));
+  assert.equal(ready.fail, 'timeout');
+  // answers with no message
+  const mute = failing((url, o) => (Atomics.store(o.workerData.flag, 1, 1), Atomics.store(o.workerData.flag, 0, 1), silent()));
+  assert.equal(mute.fail, 'worker');
+  assert.match(mute.failDetail, /message/);
+  // a crash inside the worker
+  const crash = failing((url, o) => {
+    o.workerData.port.postMessage({ crash: 'TypeError: boom' });
+    Atomics.store(o.workerData.flag, 1, 1);
+    Atomics.store(o.workerData.flag, 0, 1);
+    return silent();
+  });
+  assert.equal(crash.fail, 'worker');
+  assert.match(crash.failDetail, /boom/);
+  // none of these is an allow: the gate denies with E-worker
+  const deps = { dataDir: tmp(), pluginRoot: '/p', pair: () => ({ ok: true, pid: 1, start: '1' }), repoFromCwd: () => 'o/r', api: stubApi(), context: () => stubCtx(), parseOptions: { startMs: 40, parseMs: 40, factory: () => { throw new Error('no thread'); } } };
+  const out = await bashGate({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's', cwd: '/w', tool_input: { command: text } }, deps);
+  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, new RegExp(WORKER_CODE));
+});
+
+test('the built hook denies a heavy text, and a benign big text passes', () => {
+  const run = (command) =>
+    spawnSync('sh', [new URL('../../plugin/hooks/run.sh', import.meta.url).pathname, 'bash-gate'], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's', cwd: tmp(), tool_input: { command } }),
+      encoding: 'utf8',
+      env: { ...process.env, CLAUDE_PLUGIN_DATA: tmp() },
+    });
+  const heavy = run('$('.repeat(256) + fill(65000));
+  assert.equal(heavy.status, 0);
+  // a denial either way: E-toolong when the deadline ends, E-unreadable when the parse finishes in time and reports its syntax error
+  assert.match(JSON.parse(heavy.stdout).hookSpecificOutput.permissionDecisionReason, /E-toolong|E-unreadable/);
+  // a text over the fast path whose parse is cheap: allowed unless the machine is so loaded that the deadline ends
+  const benign = run(`cat <<'EOF'\n${fill(30000)}\nEOF`);
+  assert.equal(benign.status, 0);
+  if (benign.stdout) assert.match(JSON.parse(benign.stdout).hookSpecificOutput.permissionDecisionReason, /E-toolong/);
 });

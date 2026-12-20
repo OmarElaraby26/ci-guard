@@ -181,7 +181,7 @@ Measured on 2026-12-20, 100 interleaved runs per case, after the machine load fe
 |------|-----------------------|-------|
 | Typical `git add ... && git commit ... && git push` | p50 75 ms, p95 115 ms | p50 89 ms, p95 131 ms |
 | Commit with a here-doc substitution | p50 83 ms, p95 201 ms | p50 97 ms, p95 202 ms |
-| A heavy text at the opener cap (256 `$(<<` openers, then a worker, see addendum 5) | not measured | p50 284 ms, p95 308 ms |
+| A heavy text (256 `$(<<` or `$(` and 64 KiB of filler, one worker, see addendum 6) | not measured | p50 363 to 384 ms, p95 544 to 798 ms (host load 6 to 8) |
 | 60,000 characters, 30,000 commands (near the text cap) | not measured | p50 270 ms, p95 379 ms |
 
 The build grows `plugin/dist/index.cjs` from 71,648 to about 302,000 bytes, plus 971 bytes of `licenses.txt`. This is about 231 KB. All targets hold.
@@ -312,7 +312,7 @@ Rex found that unclosed here-doc openers `<<` were not in the opener cap and tha
 - Tests: `test/plugin/syntax.test.js` checks that `<<` and `$(<<` runs over the cap are denied with `E-toolong`, and that here-strings (`<<<`) do not count.
 - The first CI run for this fix is the proof for the four shells. Local fuzz on the fixed seeds 1, 2, 3, 47 and 48: 0 hidden commands in bash 5.2.21, bash 5.3.0, dash and busybox `ash`.
 
-## Addendum 5: review 6431335288 (B5, the time bound)
+## Addendum 5: review 6431335288 (B5, the time bound). The mechanism and the figures are superseded by addendum 6.
 
 Rex showed that a cap on the opener count bounds the count and not the time. The cost of the parser also grows with the text after the openers. At 64 KiB, 128 `$(<<` pairs plus filler take 7.1 to 8.7 s in the parser (5.0 s through the hook, against 6 ms for the base). 256 plain `$(` plus filler take about 500 ms. All of these were denied, so none was fail-open, but they broke the 500 ms budget of condition 7. The 176 ms figure of addendum 4 was wrong for texts with filler.
 
@@ -342,6 +342,43 @@ Measurements through the real `run.sh bash-gate` path (20 runs each, shared mach
 The worst case through the whole hook is 380 ms. Worker spawn and the message cost about 60 ms on top of the typical call (a benign 30 KiB text costs 158 ms p50 against 92 ms).
 
 Tests (`test/plugin/syntax.test.js`): four heavy texts are denied within the budget (asserted below 1,000 ms, which leaves a margin for a loaded machine) and the worker ends each time (`exit` event). A typical command starts no worker. A text over a cap starts no worker. A benign text over the fast path is read and its command is found. The built hook denies a heavy text with `E-toolong`.
+
+## Addendum 6: review 6431630207 (B6 to B9)
+
+Rex found four faults in the first worker design (addendum 5). Each is fixed here.
+
+**B6, one budget per hook call.** Every nested `bash -c` or `eval` text started its own worker and its own 200 ms, so one call took 1.2 to 1.65 s. Now the hook starts at most one worker (`src/plugin/guarded-parse.js`). A light text (at most 16 KiB and 16 openers) parses in the thread, and its nested texts are parts of it, so they are light too. A heavy text goes to one worker that runs the whole `parse()` (the top text and every nested text) under one deadline, and returns the commands. Outside the worker a nested text that is heavy is denied (`too-long`). The worker count is tested: a heavy text with nested shells starts exactly one worker.
+
+**B7, fail closed on any worker failure.** A worker that cannot start (the thread limit, `ERR_WORKER_INIT_FAILED`, `ERR_WORKER_OUT_OF_MEMORY`), does not become ready, does not answer, sends no message or crashes is denied with the new code `E-worker`. A parse past its deadline is denied with `E-toolong`. No failure is an allow. The tests inject each failure with a mock worker factory (`options.factory`). They do not exhaust threads on the host. An `error` event cannot run while the main thread waits, so a worker that fails to start is found by the start-up bound (1.5 s), not at once.
+
+**B8, the deadline does not include the start-up.** The worker reports "ready" through a shared flag after its modules load. The parse deadline starts then. A separate start-up bound (1.5 s) denies a worker that never becomes ready. The deadline also grows with the measured start-up time, as a contention probe: deadline = 200 ms x max(1, start-up time / 100 ms), at most 1 s. On a quiet machine the start-up is under 100 ms and the deadline is 200 ms. On a loaded machine the start-up is slower, the parser is slower by about the same factor, and the deadline grows with it.
+
+False denials of benign texts of 17 to 60 KiB (three shapes: a quoted here-doc, 20 `$(date)` substitutions with filler, and a commit message in `$(cat <<EOF)`; 15 runs each per size; `taskset` on one core with two busy loops on the same core, so the hook gets about a third of a core, and each loop ends after 200 s):
+
+| Deadline design | Benign texts denied at 1/3 core |
+|-----------------|---------------------------------|
+| Fixed 250 ms from the start of the worker (addendum 5) | 27 of 225 (12 percent), 15 of 15 for 48 KiB with 20 substitutions |
+| Fixed 300 ms | 1 of 225 |
+| 200 ms from ready, growing with the start-up time (this design) | **0 of 225** |
+
+On the shared host without the extra loops (host load 6 to 8), the same set denied 2 of 300 (0.7 percent), both 32 to 48 KiB texts with 20 substitutions. The idle parse time of that shape is 80 to 90 ms in a cold worker. A text that needs more than the deadline is denied with a reason that says to shorten it. This is a false denial that fails closed. It is the cost of a bound on time.
+
+**Tests without wall-clock flakiness.** No test reads the clock. A deadline test gives a 1 ms deadline to a text that takes hundreds of milliseconds. A success test gives 20 seconds. The failure tests use mock workers. `npm test` ran 12 times in a row on the loaded host with 280 passes each time and no failure. Before the change it failed 2 of 7 runs, according to the review.
+
+**B9, the figures.** Through the real `run.sh bash-gate` path, 15 to 20 runs per case, on the shared host (load 6 to 8 during the final run):
+
+| Text | p50 | p95 | Result |
+|------|-----|-----|--------|
+| Typical command (thread) | 87 ms | 115 ms | allow |
+| Benign 17 to 60 KiB, one worker (15 cases) | 159 to 285 ms | 233 to 620 ms | allow, 2 of 300 denied |
+| 128 `$(<<` pairs and 64 KiB filler | 384 ms | 798 ms | `E-toolong` |
+| 256 `$(` and 64 KiB filler | 363 ms | 544 ms | `E-toolong` or `E-unreadable` |
+| 6 nested `bash -c`, each with `$(<<` runs | 275 ms | 647 ms | `E-unreadable` or `E-toolong` |
+| 6 nested `bash -c`, each with 30 `$(a)` | 282 ms | 447 ms | allow |
+
+The budget is 500 ms. The p50 of every case is under it. On a quiet machine the worst call is about 370 ms (hook 100 ms, worker start 70 ms, deadline 200 ms). The p95 above 500 ms in this table comes from host load. Under load the deadline grows on purpose, up to 1 s, and the hook is slow for every call: a typical command measured p50 801 ms at 1/3 core. A hard 500 ms at p95 on a loaded machine and no false denial of benign texts cannot both hold. This record chooses to keep the benign texts and to bound the worst case at about 100 ms + start-up + 1 s on a heavily loaded machine. The single call that is the worst case (1.2 s before) is now one deadline, not six.
+
+Fuzz: the fixed seeds 1, 2, 3, 47 and 48 (4,000 mutations each) found 0 hidden commands in bash 5.2.21, bash 5.3.0, dash and busybox `ash`.
 
 ## Consequences (as built)
 

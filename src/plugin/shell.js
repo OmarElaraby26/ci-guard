@@ -25,7 +25,7 @@
  * command of `find -exec`. A single-use approval cannot cover such a command,
  * so the rules deny it (fail closed).
  */
-import { readSyntax, SyntaxFail } from './syntax.js';
+import { readSyntax, SyntaxFail, isHeavy } from './syntax.js';
 
 const MAX_DEPTH = 6;
 // The walk gives up and denies after this time. A hook timeout does not block (AgDR-0005).
@@ -160,6 +160,15 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
   if (depth > MAX_DEPTH) {
     out.unreadable = true;
     out.fail ??= 'depth';
+    return out;
+  }
+  // One worker per hook call parses a heavy top-level text and every nested text under one deadline
+  // (`guarded-parse.js`). Outside the worker a nested text that is heavy is denied: it is derived
+  // from a light text, so it only grows through `printf` or `echo` output.
+  if (depth > 0 && !out.heavyOk && isHeavy(text)) {
+    out.unreadable = true;
+    out.fail ??= 'too-long';
+    out.failDetail ??= 'a nested text is too heavy to parse in the thread';
     return out;
   }
   let tree;

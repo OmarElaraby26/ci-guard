@@ -27,7 +27,7 @@ __export(main_exports, {
 module.exports = __toCommonJS(main_exports);
 
 // src/plugin/parse-worker.js
-var import_node_worker_threads2 = require("node:worker_threads");
+var import_node_worker_threads = require("node:worker_threads");
 
 // node_modules/unbash/dist/ansi-c.js
 function isOctal(code) {
@@ -6869,29 +6869,6 @@ var Parser = class {
   }
 };
 
-// src/plugin/timed-parse.js
-var import_node_worker_threads = require("node:worker_threads");
-var FAST_MAX_LENGTH = 16384;
-var FAST_MAX_OPENERS = 16;
-var WORKER_DEADLINE_MS = 200;
-var workerUrl = __ciGuardUrl.endsWith(".cjs") ? new URL(__ciGuardUrl) : new URL("./parse-worker.js", __ciGuardUrl);
-var last = { worker: null };
-function parseInWorker(text, ms = WORKER_DEADLINE_MS) {
-  const flag = new Int32Array(new SharedArrayBuffer(4));
-  const { port1, port2 } = new import_node_worker_threads.MessageChannel();
-  const worker = new import_node_worker_threads.Worker(workerUrl, { workerData: { ciGuardTimedParse: true, text, flag, port: port2 }, transferList: [port2] });
-  last.worker = worker;
-  worker.on("error", () => {
-  });
-  worker.unref();
-  const wait = Atomics.wait(flag, 0, 0, ms);
-  const msg = wait === "timed-out" ? void 0 : (0, import_node_worker_threads.receiveMessageOnPort)(port1);
-  port1.close();
-  worker.terminate().catch(() => {
-  });
-  return msg ? msg.message : { timeout: true };
-}
-
 // src/plugin/syntax.js
 var MAX_TEXT_LENGTH = 65536;
 var MAX_OPENERS = 256;
@@ -7289,10 +7266,14 @@ function operands(op) {
       throw unhandled(`parameter operation ${op.type}`);
   }
 }
-var DEFAULT_LIMITS = { text: MAX_TEXT_LENGTH, openers: MAX_OPENERS, timed: true };
+var DEFAULT_LIMITS = { text: MAX_TEXT_LENGTH, openers: MAX_OPENERS };
 var countOpeners = (text) => (text.match(/[$<>]\(|(?<!<)<<(?!<)/g) ?? []).length;
-function readSyntaxCore(text, limits = DEFAULT_LIMITS, openers = countOpeners(text)) {
+var FAST_MAX_LENGTH = 16384;
+var FAST_MAX_OPENERS = 16;
+var isHeavy = (text) => text.length > FAST_MAX_LENGTH || countOpeners(text) > FAST_MAX_OPENERS;
+function readSyntax(text, limits = DEFAULT_LIMITS) {
   if (text.length > limits.text) throw new SyntaxFail("too-long", `${text.length} characters`);
+  const openers = countOpeners(text);
   if (openers > limits.openers) throw new SyntaxFail("too-long", `${openers} substitution openers ($( <( >(, <<)`);
   let root;
   try {
@@ -7302,37 +7283,6 @@ function readSyntaxCore(text, limits = DEFAULT_LIMITS, openers = countOpeners(te
   }
   return scriptSeq(root);
 }
-function readSyntax(text, limits = DEFAULT_LIMITS) {
-  const openers = countOpeners(text);
-  if (text.length > limits.text) throw new SyntaxFail("too-long", `${text.length} characters`);
-  if (openers > limits.openers) throw new SyntaxFail("too-long", `${openers} substitution openers ($( <( >(, <<)`);
-  if (limits.timed !== false && (text.length > FAST_MAX_LENGTH || openers > FAST_MAX_OPENERS)) {
-    const r = parseInWorker(text);
-    if (r.timeout) throw new SyntaxFail("timeout", `the parse took more than ${WORKER_DEADLINE_MS} ms`);
-    if (r.error) throw new SyntaxFail(r.error.code, r.error.message);
-    return r.tree;
-  }
-  return readSyntaxCore(text, limits, openers);
-}
-
-// src/plugin/parse-worker.js
-if (!import_node_worker_threads2.isMainThread && import_node_worker_threads2.workerData?.ciGuardTimedParse) {
-  let result;
-  try {
-    result = { tree: readSyntaxCore(import_node_worker_threads2.workerData.text, { text: Infinity, openers: Infinity }) };
-  } catch (e) {
-    result = { error: { code: e.code ?? "unhandled", message: e.message } };
-  }
-  import_node_worker_threads2.workerData.port.postMessage(result);
-  Atomics.store(import_node_worker_threads2.workerData.flag, 0, 1);
-  Atomics.notify(import_node_worker_threads2.workerData.flag, 0);
-  process.exit(0);
-}
-
-// src/plugin/main.js
-var import_node_child_process = require("node:child_process");
-var import_node_fs3 = require("node:fs");
-var import_node_path3 = require("node:path");
 
 // src/plugin/shell.js
 var MAX_DEPTH = 6;
@@ -7444,6 +7394,12 @@ function parse2(text, depth = 0, out = { commands: [], unreadable: false }, inRe
   if (depth > MAX_DEPTH) {
     out.unreadable = true;
     out.fail ??= "depth";
+    return out;
+  }
+  if (depth > 0 && !out.heavyOk && isHeavy(text)) {
+    out.unreadable = true;
+    out.fail ??= "too-long";
+    out.failDetail ??= "a nested text is too heavy to parse in the thread";
     return out;
   }
   let tree;
@@ -7722,6 +7678,88 @@ function provenFile(word) {
   const segs = word.s.split("/").filter((x) => x !== "" && x !== ".");
   if (segs.includes("..") || segs.some((x) => x.startsWith("~"))) return false;
   return !["dev", "proc", "sys"].includes(segs[0]);
+}
+
+// src/plugin/parse-worker.js
+if (!import_node_worker_threads.isMainThread && import_node_worker_threads.workerData?.ciGuardTimedParse) {
+  const { flag, port, text } = import_node_worker_threads.workerData;
+  Atomics.store(flag, 1, 1);
+  Atomics.notify(flag, 1);
+  let message;
+  try {
+    message = { value: parse2(text, 0, { commands: [], unreadable: false, heavyOk: true }) };
+  } catch (e) {
+    message = { crash: `${e.code ?? "error"}: ${e.message}` };
+  }
+  port.postMessage(message);
+  Atomics.store(flag, 0, 1);
+  Atomics.notify(flag, 0);
+  process.exit(0);
+}
+
+// src/plugin/main.js
+var import_node_child_process = require("node:child_process");
+var import_node_fs3 = require("node:fs");
+var import_node_path3 = require("node:path");
+
+// src/plugin/timed-parse.js
+var import_node_worker_threads2 = require("node:worker_threads");
+var PARSE_DEADLINE_MS = 200;
+var EXPECTED_START_MS = 100;
+var MAX_PARSE_MS = 1e3;
+var START_BOUND_MS = 1500;
+var workerUrl = __ciGuardUrl.endsWith(".cjs") ? new URL(__ciGuardUrl) : new URL("./parse-worker.js", __ciGuardUrl);
+var defaultFactory = (url, options) => new import_node_worker_threads2.Worker(url, options);
+var last = { worker: null };
+function parseInWorker(text, options = {}) {
+  const { factory = defaultFactory, startMs = START_BOUND_MS, parseMs = PARSE_DEADLINE_MS } = options;
+  let worker = null;
+  let port1 = null;
+  const t0 = process.hrtime.bigint();
+  try {
+    const flag = new Int32Array(new SharedArrayBuffer(8));
+    const channel = new import_node_worker_threads2.MessageChannel();
+    port1 = channel.port1;
+    worker = factory(workerUrl, { workerData: { ciGuardTimedParse: true, text, flag, port: channel.port2 }, transferList: [channel.port2] });
+    last.worker = worker;
+    worker.on?.("error", () => {
+    });
+    worker.unref?.();
+    if (Atomics.wait(flag, 1, 0, startMs) === "timed-out") return { failure: "start", detail: `the worker was not ready within ${startMs} ms` };
+    const readyMs = Number(process.hrtime.bigint() - t0) / 1e6;
+    const deadline = Math.min(parseMs * Math.max(1, readyMs / EXPECTED_START_MS), Math.max(parseMs, MAX_PARSE_MS));
+    if (Atomics.wait(flag, 0, 0, deadline) === "timed-out") return { timeout: true };
+    const msg = (0, import_node_worker_threads2.receiveMessageOnPort)(port1);
+    if (!msg || !msg.message) return { failure: "message", detail: "the worker sent no result" };
+    if (msg.message.crash) return { failure: "crash", detail: msg.message.crash };
+    return { value: msg.message.value };
+  } catch (e) {
+    return { failure: "spawn", detail: `${e.code ?? "error"}: ${e.message}` };
+  } finally {
+    try {
+      port1?.close();
+    } catch {
+    }
+    try {
+      Promise.resolve(worker?.terminate?.()).catch(() => {
+      });
+    } catch {
+    }
+  }
+}
+
+// src/plugin/guarded-parse.js
+function parseGuarded(text, options = {}) {
+  const overCap = text.length > MAX_TEXT_LENGTH || countOpeners(text) > MAX_OPENERS;
+  if (overCap || !isHeavy(text)) return parse2(text);
+  const r = parseInWorker(text, options);
+  if (r.value) return r.value;
+  return {
+    commands: [],
+    unreadable: true,
+    fail: r.timeout ? "timeout" : "worker",
+    failDetail: r.timeout ? "the parse ran past its deadline" : `${r.failure}: ${r.detail}`
+  };
 }
 
 // src/plugin/args.js
@@ -8487,6 +8525,8 @@ var UNREADABLE_CODE = "E-unreadable";
 var UNREADABLE_REASON = `ci-guard ${UNREADABLE_CODE}: the gate cannot read this shell command (a syntax error that bash would reject, such as an unclosed quote, \`$(\`, \`\${\` or backtick, a shape the gate does not model, or nesting deeper than 6), so it cannot tell whether it runs a guarded command. Denied, not allowed. Split it into simpler commands, or write the script to a file and run the file.`;
 var TOOLONG_CODE = "E-toolong";
 var TOOLONG_REASON = `ci-guard ${TOOLONG_CODE}: this shell command is too long or holds too many \`$(\` substitutions for the gate to read in time, so it cannot tell whether it runs a guarded command. Denied, not allowed. Shorten it, or write the script to a file and run the file.`;
+var WORKER_CODE = "E-worker";
+var WORKER_REASON = `ci-guard ${WORKER_CODE}: the gate could not run its parse worker for this long shell command (the worker did not start, crashed or sent no result), so it cannot tell whether the command runs a guarded command. Denied, not allowed. Try again, shorten the command, or write the script to a file and run the file.`;
 async function bashGate(payload, deps) {
   const command = payload?.tool_input?.command;
   if (typeof command !== "string") return null;
@@ -8494,8 +8534,8 @@ async function bashGate(payload, deps) {
   if (dataDir && command.includes(dataDir)) {
     return preDeny("ci-guard: Bash access to the plugin data folder is denied. Approvals come only from the typed command.");
   }
-  const parsed = parse2(command);
-  if (parsed.unreadable) return preDeny(parsed.fail === "too-long" || parsed.fail === "timeout" ? TOOLONG_REASON : UNREADABLE_REASON);
+  const parsed = parseGuarded(command, deps.parseOptions);
+  if (parsed.unreadable) return preDeny(parsed.fail === "too-long" || parsed.fail === "timeout" ? TOOLONG_REASON : parsed.fail === "worker" ? WORKER_REASON : UNREADABLE_REASON);
   const ctx = deps.context(payload);
   const { denies, needs } = await analyze(parsed.commands, ctx);
   if (denies.length) return preDeny(denies.map((d) => d.reason).join(" "));

@@ -1,19 +1,22 @@
-// Worker side of the timed parse (see timed-parse.js). The plugin bundle starts a worker on its
-// own file, so the bundle imports this module first: in a worker it parses the text, posts the
-// result, wakes the caller and ends the thread before the entrypoint runs. On the main thread it
-// does nothing.
+// Worker side of the guarded parse (see timed-parse.js). The plugin bundle starts a worker on its
+// own file, so the bundle imports this module first: in a worker it reports that it is ready,
+// parses the text and every nested text (`parse`), posts the result, wakes the caller and ends the
+// thread before the entrypoint runs. On the main thread it does nothing.
 import { isMainThread, workerData } from 'node:worker_threads';
-import { readSyntaxCore } from './syntax.js';
+import { parse } from './shell.js';
 
 if (!isMainThread && workerData?.ciGuardTimedParse) {
-  let result;
+  const { flag, port, text } = workerData;
+  Atomics.store(flag, 1, 1); // ready: the parse deadline starts now
+  Atomics.notify(flag, 1);
+  let message;
   try {
-    result = { tree: readSyntaxCore(workerData.text, { text: Infinity, openers: Infinity }) };
+    message = { value: parse(text, 0, { commands: [], unreadable: false, heavyOk: true }) };
   } catch (e) {
-    result = { error: { code: e.code ?? 'unhandled', message: e.message } };
+    message = { crash: `${e.code ?? 'error'}: ${e.message}` };
   }
-  workerData.port.postMessage(result);
-  Atomics.store(workerData.flag, 0, 1);
-  Atomics.notify(workerData.flag, 0);
+  port.postMessage(message);
+  Atomics.store(flag, 0, 1);
+  Atomics.notify(flag, 0);
   process.exit(0);
 }

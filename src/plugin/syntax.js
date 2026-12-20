@@ -25,7 +25,6 @@
  * A redirect: { op, fd, target, doc }. op is one of 'in', 'here', 'heredoc', 'rw', 'indup', 'out'.
  */
 import { parse as unbashParse } from 'unbash';
-import { parseInWorker, FAST_MAX_LENGTH, FAST_MAX_OPENERS, WORKER_DEADLINE_MS } from './timed-parse.js';
 
 export const MAX_TEXT_LENGTH = 65536;
 export const MAX_OPENERS = 256;
@@ -454,12 +453,21 @@ function operands(op) {
   }
 }
 
-const DEFAULT_LIMITS = { text: MAX_TEXT_LENGTH, openers: MAX_OPENERS, timed: true };
-const countOpeners = (text) => (text.match(/[$<>]\(|(?<!<)<<(?!<)/g) ?? []).length;
+const DEFAULT_LIMITS = { text: MAX_TEXT_LENGTH, openers: MAX_OPENERS };
+export const countOpeners = (text) => (text.match(/[$<>]\(|(?<!<)<<(?!<)/g) ?? []).length;
 
-/** The parse without the time bound. The worker of `timed-parse.js` runs it. Throws SyntaxFail. */
-export function readSyntaxCore(text, limits = DEFAULT_LIMITS, openers = countOpeners(text)) {
+// A text that is longer than this, or holds more openers, is not provably cheap to parse: the time
+// of the parser depends on the structure of the text. The hook parses such a text in one worker
+// under one deadline (`guarded-parse.js`). A text under both limits parses in the thread: the
+// measured worst case is 31 ms (steady state) and 99 ms (first parse in the process).
+export const FAST_MAX_LENGTH = 16384;
+export const FAST_MAX_OPENERS = 16;
+export const isHeavy = (text) => text.length > FAST_MAX_LENGTH || countOpeners(text) > FAST_MAX_OPENERS;
+
+/** Parse `text` into own node types. Throws SyntaxFail. The caps are cheap pre-filters. */
+export function readSyntax(text, limits = DEFAULT_LIMITS) {
   if (text.length > limits.text) throw new SyntaxFail('too-long', `${text.length} characters`);
+  const openers = countOpeners(text);
   if (openers > limits.openers) throw new SyntaxFail('too-long', `${openers} substitution openers ($( <( >(, <<)`);
   let root;
   try {
@@ -468,23 +476,4 @@ export function readSyntaxCore(text, limits = DEFAULT_LIMITS, openers = countOpe
     throw new SyntaxFail('parse-error', e.message);
   }
   return scriptSeq(root);
-}
-
-/**
- * Parse `text` into own node types. Throws SyntaxFail. The caps are cheap pre-filters. A text
- * that is long or holds many openers is parsed first in a worker under a deadline, because the
- * time of the parser grows faster than the size of the text (AgDR-0005, addendum 5).
- */
-export function readSyntax(text, limits = DEFAULT_LIMITS) {
-  const openers = countOpeners(text);
-  // the caps are checked first, so a text over a cap never reaches a worker
-  if (text.length > limits.text) throw new SyntaxFail('too-long', `${text.length} characters`);
-  if (openers > limits.openers) throw new SyntaxFail('too-long', `${openers} substitution openers ($( <( >(, <<)`);
-  if (limits.timed !== false && (text.length > FAST_MAX_LENGTH || openers > FAST_MAX_OPENERS)) {
-    const r = parseInWorker(text);
-    if (r.timeout) throw new SyntaxFail('timeout', `the parse took more than ${WORKER_DEADLINE_MS} ms`);
-    if (r.error) throw new SyntaxFail(r.error.code, r.error.message);
-    return r.tree;
-  }
-  return readSyntaxCore(text, limits, openers);
 }
