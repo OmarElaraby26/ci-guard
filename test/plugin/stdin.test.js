@@ -71,7 +71,9 @@ test('stdin: a here-doc into a shell is parsed, quoted or not', async () => {
   await needs('sh <<EOF'); // no body, nothing to run
   // an unquoted body is expanded: a variable makes it unknown, a quoted body does not
   await denies('sh <<EOF\n$CMD\nEOF', 'E-stdin');
-  await needs(`sh <<'EOF'\n$CMD\nEOF`);
+  // the text `$CMD` names a command by an expansion, so the gate denies it (AgDR-0005, E-dynname)
+  await denies(`sh <<'EOF'\n$CMD\nEOF`, 'E-dynname');
+  await needs(`sh <<'EOF'\necho '$CMD'\nEOF`);
   // a substitution in an unquoted body runs, even for a command that is not a shell
   await needs(`cat <<EOF\n$(${READY})\nEOF`, 'ready');
   await needs(`cat <<'EOF'\n$(${READY})\nEOF`);

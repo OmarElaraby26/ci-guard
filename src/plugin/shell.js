@@ -31,7 +31,7 @@ const MAX_DEPTH = 6;
 // The walk gives up and denies after this time. A hook timeout does not block (AgDR-0005).
 const WALK_DEADLINE_MS = 2000;
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'rbash', 'csh', 'tcsh', 'fish']);
-const PLAIN_WRAPPERS = new Set(['command', 'builtin', 'exec', 'nohup', 'setsid', 'sudo', 'doas', 'nice', 'ionice', 'stdbuf', 'timeout', 'env', 'xargs', 'watch', 'parallel', 'repeat']);
+const PLAIN_WRAPPERS = new Set(['command', 'builtin', 'exec', 'nohup', 'setsid', 'sudo', 'doas', 'nice', 'ionice', 'stdbuf', 'timeout', 'env', 'xargs', 'watch', 'parallel', 'repeat', 'time']);
 // Wrappers that run their command more than once.
 const REPEAT_WRAPPERS = new Set(['xargs', 'watch', 'parallel', 'repeat']);
 // Wrappers whose arguments may hold a whole command line as one string.
@@ -147,6 +147,12 @@ function shellArgs(argv) {
   return { c, operand, reads: c ? s : s || i || operand < 0 };
 }
 
+// The names that the rules guard. A command name that can spell one is read as that name.
+const GUARDED_NAMES = ['gh', 'curl', 'wget'];
+// A word that holds only expansions: its text is unknown, so it can be any command line.
+const NUL = String.fromCharCode(0);
+const MARKERS = new RegExp(`[$${NUL}]`, 'g'); // the characters that stand for an expansion in a word
+const pureDyn = (w) => w.dyn && w.s.replace(MARKERS, '') === '' && w.s !== '';
 const isAssign = (w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w.s);
 const live = (d) => d && d.kind !== 'null' && d.kind !== 'covered';
 
@@ -372,6 +378,20 @@ function finishCmd(words, env, c, own) {
   if (!words.length) return null;
   const cmd = { argv: words.map((w) => w.s), dyn: words.map((w) => w.dyn), env, repeat };
   out.commands.push(cmd);
+  // A command name built by an expansion can be empty (the next word is then the command), can
+  // hold a whole command line, or can be a guarded name. A name that is only expansions is denied
+  // (`E-dynname`). A name with literal text is read as that text with the expansions empty, and
+  // as each guarded name that it can spell, so the rules see both.
+  if (words[0].dyn) {
+    if (words[0].brace || pureDyn(words[0])) cmd.dynName = true;
+    else {
+      const skeleton = words[0].s.split(MARKERS).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      const re = new RegExp(`^${skeleton.join('.*')}$`);
+      const forms = new Set([words[0].s.replace(MARKERS, '')]);
+      for (const g of GUARDED_NAMES) if (re.test(g) || re.test(`x/${g}`)) forms.add(g);
+      for (const f of forms) finishCmd([{ s: f, dyn: false, subs: [], ps: null }, ...words.slice(1)], { ...env }, c, own);
+    }
+  }
   const name = basename(cmd.argv[0]);
   const source = noStdin ? NULLIN : own;
   const now = () => resolveDesc(source ?? c.stdin);
@@ -385,6 +405,7 @@ function finishCmd(words, env, c, own) {
       const d = now();
       parse(cmd.argv[sh.operand], depth + 1, out, repeat, live(d) ? d : null);
       if (words[sh.operand].dyn) sinkCheck();
+      if (pureDyn(words[sh.operand])) cmd.dynText = true;
     }
     if (sh.reads) {
       cmd.readsStdin = true;
@@ -396,6 +417,8 @@ function finishCmd(words, env, c, own) {
     const d = now();
     parse(cmd.argv.slice(1).join(' '), depth + 1, out, repeat, live(d) ? d : null);
     if (cmd.dyn.some(Boolean)) sinkCheck();
+    // `eval` re-parses the expanded text, so an expansion in it is code the gate cannot read
+    if (words.slice(1).some((w) => w.dyn)) cmd.dynText = true;
   } else if (name === 'trap') {
     // `trap 'cmd' SIGNAL` runs the text later, in this shell
     const tx = cmd.argv[1] === '--' ? 2 : 1;
@@ -403,6 +426,7 @@ function finishCmd(words, env, c, own) {
       const d = now();
       parse(cmd.argv[tx], depth + 1, out, true, live(d) ? d : null);
       if (cmd.dyn[tx]) sinkCheck();
+      if (pureDyn(words[tx])) cmd.dynText = true;
     }
   } else if (name === 'source' || name === '.') {
     const sx = cmd.argv[1] === '--' ? 2 : 1;

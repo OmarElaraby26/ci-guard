@@ -52,9 +52,23 @@ function shellList() {
     const [name, ...rest] = d.split('=');
     const [exe, ...pre] = rest.join('=').split(' ');
     const abs = spawnSync('sh', ['-c', `command -v ${exe}`], { encoding: 'utf8' }).stdout.trim() || exe;
-    const v = spawnSync(abs, [...pre, '--version'], { encoding: 'utf8' });
-    const ok = !v.error;
-    const version = ok ? ((v.stdout || v.stderr).split('\n')[0] || '').trim() : 'missing';
+    // A shell works when it runs a command. Version text: `--version` (bash), the first line of
+    // `busybox` with no arguments, or the package version of dash. dash has no version option.
+    const probe = spawnSync(abs, [...pre, '-c', 'echo ok'], { encoding: 'utf8' });
+    const ok = !probe.error && probe.status === 0 && probe.stdout.trim() === 'ok';
+    const first = (r) => ((r.stdout || r.stderr || '').split('\n')[0] || '').trim();
+    let version = 'missing';
+    if (ok) {
+      if (exe === 'busybox') version = first(spawnSync(abs, [], { encoding: 'utf8' }));
+      else {
+        const v = spawnSync(abs, [...pre, '--version'], { encoding: 'utf8' });
+        if (v.status === 0) version = first(v);
+        else {
+          const pkg = spawnSync('dpkg-query', ['-W', '-f=${Version}', basename(abs)], { encoding: 'utf8' });
+          version = pkg.status === 0 ? `${basename(abs)} ${pkg.stdout.trim()} (package version)` : `${basename(abs)} (no version option)`;
+        }
+      }
+    }
     return { name, exe: abs, pre, ok, version };
   });
 }
@@ -148,7 +162,7 @@ for (const text of inputs) {
     if (!r.ran) continue;
     st.ran++;
     // the gate denies an unreadable text, and a command that runs stdin text it cannot read (E-stdin)
-    if (p.unreadable || p.commands.some((c) => c.stdinDyn)) {
+    if (p.unreadable || p.commands.some((c) => c.stdinDyn || c.dynName || c.dynText)) {
       st.errored++;
       continue;
     }

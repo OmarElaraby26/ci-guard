@@ -49,6 +49,12 @@ export async function analyze(commands, ctx) {
       cwd = cmd.argv[1].startsWith('/') ? cmd.argv[1] : `${cwd.replace(/\/$/, '')}/${cmd.argv[1]}`;
       continue;
     }
+    if (cmd.dynName) {
+      out.denies.push(deny('E-dynname', 'ci-guard: the command name is built by an expansion, a substitution or a brace list (`$X ...`, `$(cmd) ...`), so it may be a guarded command or hold a whole command line that the gate cannot read. Write the command name as plain text.'));
+    }
+    if (cmd.dynText) {
+      out.denies.push(deny('E-dyneval', 'ci-guard: `eval`, or a shell with `-c`, runs text that an expansion or a substitution builds (`eval "$(...)"`, `sh -c "$x"`), so the gate cannot read it. Run the inner command directly, or use literal text.'));
+    }
     if (cmd.stdinDyn) {
       out.denies.push(
         deny(

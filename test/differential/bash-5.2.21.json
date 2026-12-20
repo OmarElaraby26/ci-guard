@@ -548,6 +548,58 @@
   "hdq-proper": {
    "ran": true,
    "syntaxOk": true
+  },
+  "fz-eval-heredoc-default": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "fz-array-trailing-word": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "fz-dyn-name-empty": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "fz-trap-dyn-name": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "fz-name-suffix-subst": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "fz-time-after-pipe": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "fz-heredoc-name-expansion": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "fz-case-pattern-name": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "fz-backtick-output-command": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "fz-subst-output-line": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "dyn-name-pure": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "dyn-name-suffix": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "dyn-eval": {
+   "ran": true,
+   "syntaxOk": true
   }
  }
 }

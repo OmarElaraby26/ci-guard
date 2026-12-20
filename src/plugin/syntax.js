@@ -342,6 +342,10 @@ export function wordOf(word) {
   check(word, 'Word');
   const w = newWord();
   if (!word.parts) {
+    // A plain word holds no expansion. When its text still shows an unescaped `$(`, `${`, `$'`,
+    // backtick or `<(`, the parser and bash disagree (for example `x=(a $(cmd))\172`), so the
+    // read fails closed.
+    if (/(^|[^\\])(\\\\)*(`|\$[({'"]|[<>]\()/.test(word.text)) throw new SyntaxFail('unhandled', `an expansion that the parser did not read in ${JSON.stringify(word.text)}`);
     w.s = word.value;
     return w;
   }
@@ -370,7 +374,10 @@ function partInto(w, p, doc = null) {
     case 'BraceExpansion':
       check(p);
       w.s += p.text;
-      if (p.type === 'BraceExpansion') w.dyn = true; // `{a,b}` expands to several words
+      if (p.type === 'BraceExpansion') {
+        w.dyn = true; // `{a,b}` expands to several words
+        w.brace = true;
+      }
       for (const q of p.parts ?? []) partInto(w, q, doc);
       return;
     case 'SingleQuoted':

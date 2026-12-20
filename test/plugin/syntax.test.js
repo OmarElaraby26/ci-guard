@@ -160,3 +160,46 @@ test('trap text is read as a command line', () => {
   assert.equal(found("trap -- 'zz a' EXIT"), true);
   assert.equal(parse("trap -p").unreadable, false);
 });
+
+// Findings of the CI differential fuzz (run 50621908011).
+
+test('a command name built only by expansions is denied, and a name with literal text is read both ways', async () => {
+  const rules = await import('../../src/plugin/rules.js');
+  const run = async (c) => {
+    const p = parse(c);
+    const r = await rules.analyze(p.commands, stubCtx());
+    return { codes: r.denies.map((d) => d.code), actions: r.needs.map((n) => n.action), cmds: p.commands.map((x) => x.argv.join(' ')) };
+  };
+  const READY = ['g', 'h'].join('') + ' pr ready 42';
+  for (const c of ['$X zz a', '${y//)/z}>/dev/null zz a', '`echo zz a`', '$(echo zz a)', '"$X" zz', '{zz,b} a', 'env $X zz', 'sudo $(which zz) a']) {
+    assert.ok((await run(c)).codes.includes('E-dynname'), c);
+  }
+  // literal text next to an expansion: read with the expansion empty, and as a guarded name
+  assert.ok((await run('zz$X a')).cmds.includes('zz a'));
+  assert.ok((await run('z${X}z a')).cmds.includes('zz a'));
+  assert.deepEqual((await run(`g$X pr ready 42`)).actions, ['ready']);
+  assert.deepEqual((await run(`$HOME/bin/tool a`)).codes, []);
+  assert.deepEqual((await run(`"$(npm bin)/eslint" .`)).codes, []);
+  assert.ok(READY.startsWith('gh'));
+});
+
+test('eval of text with an expansion, and a shell -c with an operand that is only an expansion, are denied', async () => {
+  const rules = await import('../../src/plugin/rules.js');
+  const codes = async (c) => (await rules.analyze(parse(c).commands, stubCtx())).denies.map((d) => d.code);
+  for (const c of ['eval "$X"', 'eval "$(ssh-agent -s)"', 'eval "cat <<EOF\n${x:-\\$(zz a)}\nEOF"', 'sh -c "$X"', 'bash -c $(echo zz)', "trap \"$X\" EXIT"]) {
+    assert.ok((await codes(c)).includes('E-dyneval'), c);
+  }
+  for (const c of ['eval "echo hi"', 'sh -c "echo $HOME"', 'bash -c "cd $DIR && make"', "trap 'echo bye' EXIT"]) {
+    assert.deepEqual(await codes(c), [], c);
+  }
+});
+
+test('time is a wrapper in every position, and an expansion that the parser skips is unreadable', () => {
+  assert.equal(found('echo a | time zz b'), true);
+  assert.equal(found('time -p zz'), true);
+  const p = parse('cat <<EOF |time  sh\nzz a\nEOF');
+  assert.equal(p.unreadable, false);
+  assert.equal(found('cat <<EOF |time  sh\nzz a\nEOF'), true);
+  assert.equal(parse('declare -a x=(a b $(zz))\\172').unreadable, true);
+  assert.equal(parse('echo \\$\\(zz\\) \\`x\\`').unreadable, false);
+});

@@ -261,6 +261,22 @@ New denials of text that bash accepts: the 10 `esac` forms only.
 - #34: upstream issue 36 and the caps.
 - #35: zsh and the shell of the Bash tool.
 
+## Addendum 1: findings of the first CI fuzz run
+
+The `differential` job failed on PR #32 at c131133 (run 50621908011, seed 47, 20,000 mutations): 8 hidden commands in bash 5.2 and 5.3, 2 in dash and 8 in busybox `ash`. The fuzz worked as designed. Each root cause is fixed in the adapter or the walker. Every shape is in `test/differential/shapes-b.js` (ids `fz-*`) with the recorded bash 5.2.21 result.
+
+| Root cause | Shapes | Fix |
+|------------|--------|-----|
+| A command name built only by expansions can be empty (the next word then runs), can spell a guarded name, or can hold a whole command line | `${y//)/z}>/dev/null zz a`, a name that is a backtick or `$(...)` output, a line that is only a substitution | `cmd.dynName`. The rules deny it with `E-dynname`. This is a verdict change: `$X arg` and `$(cmd) arg` were allowed before |
+| A name with literal text and an expansion (`zz$(uname)`, `zz${y//)/z}`) | `x= zz$(uname -}s)`, `$(trap 'zz${y//)/z} a' EXIT)`, `case ...) zz$x pr ready 42` | The walker also reads the name with the expansions empty (`zz`), and as each guarded name that the pattern can spell (`gh`, `curl`, `wget`), so the rules see both |
+| `eval` of text that an expansion builds is code the gate cannot read | `eval "cat <<EOF\n${x:-\$(zz)}\nEOF"` | `cmd.dynText`. The rules deny it with `E-dyneval`. The same code covers `sh -c`, `bash -c` and `trap` when the operand is only an expansion. `eval "$(ssh-agent -s)"` is now denied (accepted over-denial, run the inner command directly) |
+| `time` after a pipe is a keyword in busybox `ash` | `cat <<EOF \|time sh` | `time` is a wrapper in every position |
+| unbash reads `x=(a $(zz))\172` as a plain word and hides the substitution | `declare -a x=(a b $(zz))\172` | The adapter throws when a word without parts shows an unescaped `$(`, `${`, `$'`, backtick, `<(` or `>(`. Upstream bug to report with #33 |
+
+Other verdict changes: `sh <<'EOF'` with the body `$CMD` is now denied with `E-dynname` (the text names a command by an expansion). Plain `sh -c "echo $HOME"` and `trap 'echo bye' EXIT` stay allowed.
+
+The version probe of the harness now runs `-c 'echo ok'`, reads `busybox` with no arguments, and reads the dash package version, so the log names all four shells.
+
 ## Consequences (as built)
 
 - Phase 2 replaces tokenising, quote handling, substitution, here-doc and `case` scanning in `shell.js` with a walk over the unbash tree. `rules.js`, `analyze` and the reason codes stay.

@@ -45,4 +45,18 @@ export const SHAPES2 = [
   ['hdq-close-paren-tabs', 'x=$(cat <<-EOF\n\tbody\n\tEOF)\nzz a', 'bash 5.2 quirk with <<-'],
   ['hdq-procsub', 'cat <(cat <<EOF\nbody\nEOF)\nzz a', 'bash 5.2 quirk in <( )'],
   ['hdq-proper', 'x=$(cat <<EOF\nbody\nEOF\n)\nzz a', 'standard form'],
+  // found by the CI fuzz (run 50621908011, seed 47)
+  ['fz-eval-heredoc-default', 'eval "cat <<EOF\n${x:-\\$(zz pr ready 42)}\nEOF"', 'eval text built by an expansion'],
+  ['fz-array-trailing-word', 'declare -a x=(a b $(zz))\\172', 'unbash reads the word as plain text and hides the substitution'],
+  ['fz-dyn-name-empty', '${y//)/z}>/dev/null zz a', 'the expansion is empty, so zz is the command'],
+  ['fz-trap-dyn-name', "$(trap 'zz${y//)/z} a' EXIT)", 'a name with literal text and an empty expansion'],
+  ['fz-name-suffix-subst', 'x= zz$(uname -}s); ec#ho "$x"', 'zz followed by an empty substitution'],
+  ['fz-time-after-pipe', 'cat <<EOF |time  sh\nzz pr ready 42\nEOF', 'busybox reads time as a keyword after a pipe'],
+  ['fz-heredoc-name-expansion', 'ca# <<EOF\n${x:-$(${y//)/z}zz pr ready 42)\\172}\nEOF', 'a here-doc body with a command whose name has an empty expansion'],
+  ['fz-case-pattern-name', '( cat <(case $(echo in) in in|case)zz$x pr ready 42;; esac))', 'zz$x after a case pattern'],
+  ['fz-backtick-output-command', "`echo 'zz pr ready 42' <<< sudo sh`", 'the output of a substitution is the command line'],
+  ['fz-subst-output-line', 'command clau-pOF\n$(cat <<EOF2\nzz\nEOF2\n)\nEOF', 'a line that is only a substitution'],
+  ['dyn-name-pure', '$EMPTY zz a', 'a name that is an empty expansion'],
+  ['dyn-name-suffix', 'zz$EMPTY a', 'a name with an empty expansion at the end'],
+  ['dyn-eval', 'eval "$EMPTY zz a"', 'eval of text with an expansion'],
 ];
