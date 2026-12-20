@@ -56,6 +56,8 @@ export const SHAPES2 = [
   ['fz-case-pattern-name', '( cat <(case $(echo in) in in|case)zz$x pr ready 42;; esac))', 'zz$x after a case pattern'],
   ['fz-backtick-output-command', "`echo 'zz pr ready 42' <<< sudo sh`", 'the output of a substitution is the command line'],
   ['fz-subst-output-line', 'command clau-pOF\n$(cat <<EOF2\nzz\nEOF2\n)\nEOF', 'a line that is only a substitution'],
+  // found by the CI fuzz (run 50627380954, seed 48)
+  ['fz-watch-dyn-text', 'watch -n 60 gh runal "cat <<EOF\n${x:-\\$(zz pr ready 42)))}\nEOF"', 'watch runs its arguments through sh -c, so an expansion in them is code'],
   ['dyn-name-pure', '$EMPTY zz a', 'a name that is an empty expansion'],
   ['dyn-name-suffix', 'zz$EMPTY a', 'a name with an empty expansion at the end'],
   ['dyn-eval', 'eval "$EMPTY zz a"', 'eval of text with an expansion'],

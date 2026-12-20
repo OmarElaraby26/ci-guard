@@ -366,6 +366,9 @@ function finishCmd(words, env, c, own) {
       // watch runs its arguments, joined with spaces, through `sh -c`, so one quoted
       // argument can hold a whole command line
       parse(words.map((w) => w.s).join(' '), depth + 1, out, true);
+      // an expansion in those words is code for that `sh -c` (busybox ash expands it again), so the
+      // text is unknown: a marker command carries the deny
+      if (words.some((w) => w.dyn)) out.commands.push({ argv: ['watch'], dyn: [false], env, repeat: true, dynText: true });
       return null;
     }
   }

@@ -203,3 +203,12 @@ test('time is a wrapper in every position, and an expansion that the parser skip
   assert.equal(parse('declare -a x=(a b $(zz))\\172').unreadable, true);
   assert.equal(parse('echo \\$\\(zz\\) \\`x\\`').unreadable, false);
 });
+
+test('watch runs its arguments through sh -c, so an expansion in them is denied (CI run 50627380954)', async () => {
+  const rules = await import('../../src/plugin/rules.js');
+  const codes = async (c) => (await rules.analyze(parse(c).commands, stubCtx())).denies.map((d) => d.code);
+  assert.ok((await codes('watch -n 60 x "cat <<EOF\n${y:-\\$(zz a)))}\nEOF"')).includes('E-dyneval'));
+  assert.ok((await codes('watch -n 5 echo $HOME')).includes('E-dyneval'));
+  assert.deepEqual(await codes('watch -n 5 "echo hi"'), []);
+  assert.equal(found('watch -n 5 zz a'), true);
+});

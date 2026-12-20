@@ -7571,6 +7571,7 @@ function finishCmd(words, env, c, own) {
     words = words.slice(j);
     if (name2 === "watch" && words.length) {
       parse2(words.map((w) => w.s).join(" "), depth + 1, out, true);
+      if (words.some((w) => w.dyn)) out.commands.push({ argv: ["watch"], dyn: [false], env, repeat: true, dynText: true });
       return null;
     }
   }

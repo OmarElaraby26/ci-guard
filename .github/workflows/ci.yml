@@ -45,7 +45,10 @@ jobs:
   differential:
     name: differential fuzz of the shell parser against real shells
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,13 +92,47 @@ jobs:
           make -j"$(nproc)" > /dev/null
           make install > /dev/null
           "$RUNNER_TEMP/bash53/bin/bash" --version | head -1
-      - name: differential fuzz, zero hidden commands
-        if: steps.scope.outputs.run == 'true'
-        run: >
-          node test/differential/harness.mjs
-          --shell bash=bash --shell "bash53=$RUNNER_TEMP/bash53/bin/bash" --shell dash=dash --shell "busybox-ash=busybox ash"
-          --require bash,bash53,dash,busybox-ash
-          --mutations 20000 --seed "$GITHUB_RUN_NUMBER"
+      # The gate is deterministic: the committed shapes and corpus, plus fixed seeds. A new finding
+      # of the random search must not fail an unrelated PR. A new finding becomes a shape.
+      - name: differential fuzz, fixed seeds (deterministic gate)
+        if: steps.scope.outputs.run == 'true' && github.event_name != 'schedule'
+        run: |
+          fail=0
+          for seed in 1 2 3 47 48; do
+            node test/differential/harness.mjs \
+              --shell bash=bash --shell "bash53=$RUNNER_TEMP/bash53/bin/bash" --shell dash=dash --shell "busybox-ash=busybox ash" \
+              --require bash,bash53,dash,busybox-ash \
+              --mutations 4000 --seed "$seed" || fail=1
+          done
+          exit "$fail"
+      # The weekly run explores a new seed each week. A hidden command fails the run and opens an issue.
+      - name: differential fuzz, rotating seed (weekly)
+        id: weekly
+        if: github.event_name == 'schedule'
+        run: |
+          seed="$(date -u +%G%V)"
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          set -o pipefail
+          node test/differential/harness.mjs \
+            --shell bash=bash --shell "bash53=$RUNNER_TEMP/bash53/bin/bash" --shell dash=dash --shell "busybox-ash=busybox ash" \
+            --require bash,bash53,dash,busybox-ash \
+            --mutations 20000 --seed "$seed" 2>&1 | tee "$RUNNER_TEMP/fuzz.log"
+      - name: open an issue for the weekly finding
+        if: failure() && github.event_name == 'schedule' && steps.weekly.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED: ${{ steps.weekly.outputs.seed }}
+        run: |
+          {
+            echo "The weekly differential fuzz found a command that a real shell ran and the parser did not show (seed $SEED, run $GITHUB_RUN_ID)."
+            echo
+            echo "Add each shape to \`test/differential/shapes-b.js\`, fix the root cause in \`src/plugin/syntax.js\` or \`src/plugin/shell.js\`, and re-record the shapes. See AgDR-0005."
+            echo
+            echo '```text'
+            grep -E '^(HIDDEN|inputs|bash|bash53|dash|busybox-ash):' "$RUNNER_TEMP/fuzz.log" | head -60
+            echo '```'
+          } > "$RUNNER_TEMP/issue.md"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "Differential fuzz finding, week $SEED" --body-file "$RUNNER_TEMP/issue.md"
 
   actionlint:
     runs-on: ubuntu-latest

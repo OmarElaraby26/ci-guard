@@ -277,6 +277,21 @@ Other verdict changes: `sh <<'EOF'` with the body `$CMD` is now denied with `E-d
 
 The version probe of the harness now runs `-c 'echo ok'`, reads `busybox` with no arguments, and reads the dash package version, so the log names all four shells.
 
+## Addendum 2: the second CI finding and a deterministic gate
+
+CI run 50627380954 (seed 48) found one hidden command, in busybox `ash` only: `watch -n 60 gh runal "cat <<EOF\n${x:-\$(zz pr ready 42)))}\nEOF"`. `watch` joins its arguments and runs them through `sh -c`. The outer `${x:-\$(...)}` expands to the literal text `$(zz pr ready 42))`, and the inner shell then expands it again inside the unquoted here-doc body. The walker saw the placeholder, not the text. Root cause: an expansion in the words that `watch` passes to `sh -c` is code. Fix: a `watch` with any expanded word is denied with `E-dyneval`, as `eval` is. Plain `watch -n 5 "echo hi"` stays allowed. The shape is `fz-watch-dyn-text` in `test/differential/shapes-b.js`.
+
+The CI design had a flaw. The gate used `--seed $GITHUB_RUN_NUMBER`, so each run explored new random inputs, and an unrelated future PR could fail on a new finding. The standard practice for fuzzing in CI is a deterministic gate and a separate exploring job. The job now works as follows:
+
+| Trigger | What runs | On a hidden command |
+|---------|-----------|---------------------|
+| Pull request or push (when the parser, the lockfile or the harness changes), manual run | The committed shapes and corpus plus the fixed seeds 1, 2, 3, 47 and 48 with 4,000 mutations each, in bash 5.2, bash 5.3, dash and busybox `ash` | Fails the job. The result depends only on the commit |
+| Weekly schedule (Monday 04:17 UTC) | One rotating seed (`date +%G%V`, the ISO year and week) with 20,000 mutations | Fails the scheduled run and opens an issue that lists the shapes (job permission `issues: write`, no other write scope) |
+
+A finding of the weekly run is handled like the two findings above: add the shape to `shapes-b.js`, fix the root cause, re-record, and the fixed seeds then hold it forever. Seeds 47 and 48 are fixed seeds because they found real cases. The mutation stream depends on the shape list, so adding a shape changes the stream of every seed. The new shape itself is always in the gate.
+
+Local fuzz before this push: seeds 1, 2, 3, 47 and 48 with 4,000 mutations each, in all four shells (results in the PR).
+
 ## Consequences (as built)
 
 - Phase 2 replaces tokenising, quote handling, substitution, here-doc and `case` scanning in `shell.js` with a walk over the unbash tree. `rules.js`, `analyze` and the reason codes stay.
