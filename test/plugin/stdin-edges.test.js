@@ -39,10 +39,12 @@ test('B1, N1: a text is a literal only if it has no backslash, except \n in a pr
     "echo -ne 'echo a' | sh",
     "echo '\\147h pr ready 42' | sh", // the echo of dash decodes it
     "echo 'echo \\\"a\\\"' | sh",
-    "printf '%s\\n' $'\\x67h' | sh",
   ]) {
     await denies(c);
   }
+  // $'\x67h' is decoded (#28, AgDR-0005): the text is `gh`, which is not gated alone
+  await passes("printf '%s\\n' $'\\x67h' | sh");
+  await needs(`printf '%s\\n' $'\\x67h pr ready 42' | sh`, 'ready');
   // a text without a backslash is read. printf takes `%s` and `\n` only
   await needs(`printf '${READY}\\n' | sh`, 'ready');
   await needs(`printf '%s\\n' '${READY}' | sh`, 'ready');
@@ -264,12 +266,17 @@ test('R7: a pattern alternative spelled case or esac is not a keyword', async ()
   for (const sep of [';;', ';&', ';;&']) {
     for (const pats of ['a|case', 'a|esac', '(a|case)', '(a|esac)', 'case|a', 'a|case|b']) {
       const clause = pats.startsWith('(') ? pats : `${pats})`;
+      // bash reads `esac` as a pattern here, unbash rejects it: an accepted over-denial (AgDR-0005)
+      if (pats.includes('esac')) {
+        assert.equal(parse(`cat <(case x in ${clause} echo 1${sep} b) ${READY}${sep} esac)`).unreadable, true);
+        continue;
+      }
       await needs(`cat <(case x in ${clause} echo 1${sep} b) ${READY}${sep} esac)`, 'ready');
       await needs(`cat <(case x in b) echo 1${sep} ${clause} ${READY};; esac)`, 'ready');
     }
   }
   await needs(`cat <(case x in a|case) ${READY};; esac)`, 'ready');
-  await needs(`cat <(case x in a|esac) ${READY};; esac)`, 'ready');
+  assert.equal(parse(`cat <(case x in a|esac) ${READY};; esac)`).unreadable, true); // accepted over-denial
   await needs(`cat <(case x in (a|case) ${READY};; esac)`, 'ready');
   await needs(`cat <(case x in esac); ${READY}`, 'ready');
   await needs(`cat <(case x in a) echo 1;; esac); ${READY}`, 'ready');
@@ -277,11 +284,13 @@ test('R7: a pattern alternative spelled case or esac is not a keyword', async ()
 });
 
 test('R7b: an `in` inside the case subject does not start the pattern list', async () => {
-  for (const subject of ['$(echo in)', '$(x in y)', '`echo in`', '$(echo $(echo in))', '$((1)) $(echo in)', '"$(echo in)"']) {
+  for (const subject of ['$(echo in)', '$(x in y)', '`echo in`', '$(echo $(echo in))', '"$(echo in)"']) {
     for (const pats of ['in|case)', 'a|case)', '(a|case)']) {
       await needs(`cat <(case ${subject} in ${pats} ${READY};; esac)`, 'ready');
     }
   }
+  // two words in the subject are a bash syntax error: the gate denies it (it allowed it before AgDR-0005)
+  assert.equal(parse(`cat <(case $((1)) $(echo in) in in|case) ${READY};; esac)`).unreadable, true);
   await needs(`cat <(case $(echo in) in in|case) ${READY};; esac)`, 'ready');
   await passes('cat <(case $(echo in) in a) echo 1;; esac)');
 });

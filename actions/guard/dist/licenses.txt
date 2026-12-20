@@ -1,4 +1,4 @@
-Third-party notices for the bundled dependencies of this action.
+Third-party notices for the bundled dependencies.
 
 
 ========================================================================

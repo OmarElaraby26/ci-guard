@@ -1,0 +1,162 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parse, basename } from '../../src/plugin/shell.js';
+import { readSyntax, scriptSeq, SyntaxFail, MAX_TEXT_LENGTH, MAX_OPENERS } from '../../src/plugin/syntax.js';
+import { bashGate, TOOLONG_CODE, UNREADABLE_CODE } from '../../src/plugin/hooks.js';
+import { EVERYDAY } from './everyday-commands.js';
+import { stubApi, stubCtx, tmp } from './helpers.js';
+
+// The tree adapter and the walker (AgDR-0005, conditions 1, 2, 7).
+
+const found = (c, name = 'zz') => parse(c).commands.some((x) => basename(x.argv[0]) === name);
+
+test('condition 1: a node type, word part or field that the adapter does not know fails closed', () => {
+  const stmt = (command) => ({ type: 'Script', commands: [{ type: 'Statement', command }] });
+  const word = { type: 'Word', text: 'x', value: 'x' };
+  const cmd = { type: 'Command', name: word, prefix: [], suffix: [] };
+  assert.doesNotThrow(() => scriptSeq(stmt(cmd)));
+  // an unknown command type
+  assert.throws(() => scriptSeq(stmt({ type: 'Teleport', body: [] })), (e) => e instanceof SyntaxFail && e.code === 'unhandled');
+  // an unknown field on a known node
+  assert.throws(() => scriptSeq(stmt({ ...cmd, extra: 1 })), (e) => e instanceof SyntaxFail && /field Command\.extra/.test(e.message));
+  // an unknown word part
+  const odd = { type: 'Word', text: 'x', value: 'x', parts: [{ type: 'Hologram', text: 'x' }] };
+  assert.throws(() => scriptSeq(stmt({ ...cmd, name: odd })), (e) => e instanceof SyntaxFail && /word part Hologram/.test(e.message));
+  // an unknown redirect operator and an unknown parameter operation
+  const bad = { type: 'Redirect', operator: '>>>>', target: word };
+  assert.throws(() => scriptSeq(stmt({ ...cmd, suffix: [bad] })), (e) => e.code === 'unhandled');
+  const pe = { type: 'Word', text: '${x}', value: '', parts: [{ type: 'ParameterExpansion', text: '${x}', parameter: 'x', operation: { type: 'Mystery', operator: '?' } }] };
+  assert.throws(() => scriptSeq(stmt({ ...cmd, name: pe })), (e) => e.code === 'unhandled');
+  // a nested script with a parse error
+  const sub = { type: 'Word', text: '$(', value: '', parts: [{ type: 'CommandExpansion', text: '$(', script: { type: 'Script', commands: [], errors: [{ message: 'boom', pos: 0 }] } }] };
+  assert.throws(() => scriptSeq(stmt({ ...cmd, name: sub })), (e) => e.code === 'parse-error');
+});
+
+test('condition 1: an error in a nested script denies even when the root has none', () => {
+  for (const c of ['echo $(echo "x)', 'echo "$(echo \'x)"', 'cat <(if x; then y)', 'echo `echo "x`', 'x=${y:-$(z "}']) {
+    assert.equal(parse(c).unreadable, true, c);
+  }
+});
+
+test('condition 2: a command is found in every place that can hold one', () => {
+  const places = [
+    'echo $(zz)',
+    'echo `zz`',
+    'echo "$(zz)"',
+    'cat <(zz)',
+    'echo hi > >(zz)',
+    'echo ${x:-$(zz)}',
+    'echo ${x/$(zz)/y}',
+    'echo "${x:+$(zz)}"',
+    'echo ${x#$(zz)}',
+    'echo ${x:$(zz):2}',
+    'echo ${x^^$(zz)}',
+    'echo ${a[$(zz)]}',
+    'echo $(( $(zz) + 1 ))',
+    'echo $(( a[$(zz)] ))',
+    '(( $(zz) ))',
+    'for ((i=$(zz); i<2; i++)); do :; done',
+    'x[$(zz)]=1',
+    'x=$(zz)',
+    'x=(a $(zz))',
+    'declare -a x=(a $(zz))',
+    'FOO=$(zz) true',
+    'true > $(zz)',
+    'true < $(zz)',
+    'true 2> "$(zz)"',
+    'cat <<EOF\n$(zz)\nEOF',
+    'cat <<EOF\n`zz`\nEOF',
+    'cat <<EOF\n${x:-$(zz)}\nEOF',
+    '[[ $(zz) == a ]]',
+    '[[ a == $(zz) ]]',
+    '[[ -n $(zz) && -z b ]]',
+    '[[ ! ( $(zz) ) ]]',
+    'case $(zz) in a) :;; esac',
+    'case a in $(zz)) :;; esac',
+    'case a in a) zz;; esac',
+    'f() { zz; }',
+    'function f { zz; }',
+    'for i in $(zz); do :; done',
+    'select i in $(zz); do :; done',
+    'while zz; do :; done',
+    'until zz; do :; done',
+    'if zz; then :; fi',
+    'if :; then :; elif zz; then :; fi',
+    'if :; then :; else zz; fi',
+    '{ zz; }',
+    '( zz )',
+    '! zz',
+    'time zz',
+    'coproc zz',
+    'coproc N { zz; }',
+    'a | zz',
+    'zz |& cat',
+    'a && zz',
+    'echo {a,b}$(zz)',
+    '$(zz) arg',
+    'echo $(( 1 )) $(zz)',
+  ];
+  for (const c of places) {
+    const p = parse(c);
+    assert.equal(p.unreadable, false, `${c}: ${p.failDetail}`);
+    assert.ok(found(c), `zz not found in: ${JSON.stringify(c)}`);
+  }
+});
+
+test('condition 2: a function body, a loop and a find -exec carry the repeat mark', () => {
+  for (const c of ['f() { zz; }', 'function f { zz; }', 'while :; do zz; done', 'for i in 1; do zz; done', 'find . -exec zz {} \\;']) {
+    assert.ok(parse(c).commands.filter((x) => x.argv[0] === 'zz').every((x) => x.repeat), c);
+  }
+  assert.ok(parse('zz; { zz; }; ( zz ); if :; then zz; fi').commands.filter((x) => x.argv[0] === 'zz').every((x) => !x.repeat));
+});
+
+test('condition 2: a word that bash expands to several words, or decodes lossy, is dynamic', () => {
+  assert.deepEqual(parse('echo {a,b}').commands[0].dyn, [false, true]);
+  assert.equal(parse("echo $'\\xff'").commands[0].dyn[1], true);
+  assert.equal(parse("echo $'a\\\nb'").commands[0].dyn[1], true);
+  assert.equal(parse("echo $'\\x67h'").commands[0].dyn[1], false);
+  assert.equal(parse("echo $'\\x67h'").commands[0].argv[1], 'gh');
+});
+
+test('the word of an ANSI-C name is decoded, so the gate sees the command (#28)', () => {
+  for (const [c, name] of [["$'\\x67h' pr ready 42", 'gh'], ["$'\\147h' x", 'gh'], ["$'\\u0067h' x", 'gh'], ["'g'$'\\x68' x", 'gh'], ["$'\\x7az' a", 'zz']]) {
+    assert.equal(found(c, name), true, c);
+  }
+});
+
+test('condition 7: a text over the length cap or the substitution cap is denied with its own code', async () => {
+  assert.throws(() => readSyntax('a'.repeat(MAX_TEXT_LENGTH + 1)), (e) => e.code === 'too-long');
+  assert.throws(() => readSyntax('$('.repeat(MAX_OPENERS + 1)), (e) => e.code === 'too-long');
+  assert.doesNotThrow(() => readSyntax(`echo ${'a'.repeat(MAX_TEXT_LENGTH - 10)}`));
+  const deps = { dataDir: tmp(), pluginRoot: '/p', pair: () => ({ ok: true, pid: 1, start: '1' }), repoFromCwd: () => 'o/r', api: stubApi(), context: () => stubCtx() };
+  const bash = (command) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's1', cwd: '/w', tool_input: { command } });
+  const long = await bashGate(bash(`echo ${'a'.repeat(MAX_TEXT_LENGTH + 5)}`), deps);
+  assert.equal(long.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(long.hookSpecificOutput.permissionDecisionReason, new RegExp(TOOLONG_CODE));
+  const bad = await bashGate(bash('echo "x'), deps);
+  assert.match(bad.hookSpecificOutput.permissionDecisionReason, new RegExp(UNREADABLE_CODE));
+  assert.equal(parse(`echo ${'a'.repeat(MAX_TEXT_LENGTH + 5)}`).fail, 'too-long');
+});
+
+test('condition 7: the longest everyday command is far under the cap, and the worst case parses well inside the 2 s deadline (500 ms budget on an idle machine)', () => {
+  assert.ok(Math.max(...EVERYDAY.map((c) => c.length)) < MAX_TEXT_LENGTH / 100);
+  const worst = [`${'$('.repeat(MAX_OPENERS)}x`, 'echo $(x '.repeat(MAX_OPENERS), `echo "${'$('.repeat(MAX_OPENERS)}"`, `echo ${'a '.repeat(MAX_TEXT_LENGTH / 2 - 10)}`];
+  for (const w of worst) {
+    const t0 = Date.now();
+    parse(w);
+    assert.ok(Date.now() - t0 < 1500, `parse took ${Date.now() - t0} ms`);
+  }
+});
+
+test('the walk gives up after its deadline and denies', () => {
+  const out = { commands: [], unreadable: false, deadline: Date.now() - 1 };
+  parse('echo a', 0, out);
+  assert.equal(out.unreadable, true);
+  assert.equal(out.fail, 'deadline');
+});
+
+test('trap text is read as a command line', () => {
+  assert.equal(found("trap 'zz a' EXIT"), true);
+  assert.equal(found("trap -- 'zz a' EXIT"), true);
+  assert.equal(parse("trap -p").unreadable, false);
+});

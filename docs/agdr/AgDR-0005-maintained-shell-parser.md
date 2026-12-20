@@ -5,7 +5,7 @@ agent: platform-engineer
 model: claude-sonnet-5-5
 session: 74379756-d72f-4464-9054-f7c87528c83e
 trigger: user-prompt
-status: proposed
+status: accepted
 category: security
 ---
 
@@ -13,7 +13,7 @@ category: security
 
 > In the context of replacing the hand-written parser in `src/plugin/shell.js` (ticket #30), facing a choice between mvdan/sh through WebAssembly, tree-sitter-bash, unbash and other parsers, I propose `unbash`, to achieve a syntax tree that matches bash on every shape of the test corpus, accepting a young single-maintainer dependency that must be pinned, fuzzed against real bash and bounded in input size.
 
-Status is `proposed`. The repository owner decides before the build phase. No code changes with this record.
+Status is `accepted`. The repository owner chose `unbash` after the evaluation. The Solution Architect approved it with 14 conditions in the review of PR #32. The build phase (Phase 2) met them. The sections "Phase 2 record" and below hold the evidence.
 
 ## Context
 
@@ -27,7 +27,7 @@ Status is `proposed`. The repository owner decides before the build phase. No co
 
 | Option | Kind and maintainer | Licence | Last release (checked 2026-12-20) | Verdict |
 |--------|---------------------|---------|-----------------------------------|---------|
-| `unbash` 6.0.6 | Pure JavaScript, one maintainer (webpro), repository created 2026-02-25 | ISC | 2026-12-06, 28 releases, no runtime dependencies | Recommended |
+| `unbash` 6.0.6 | Pure JavaScript, one maintainer (webpro), repository created 2026-02-27 | ISC | 2026-12-06, 28 releases, no runtime dependencies | Recommended |
 | `sh-syntax` 0.8.7 | mvdan/sh compiled to WebAssembly, third party, one npm maintainer (JounQin) | MIT | 2026-11-15 | Runner-up |
 | `tree-sitter-bash` 0.25.1 with `web-tree-sitter` 0.27.3 | WebAssembly, tree-sitter organisation | MIT | grammar 2025-12-02, runtime 2026-12-14 | Rejected |
 | `bash-parser` 0.5.0 | Pure JavaScript | MIT | 2017-06-22 tag, npm 2022-06-13 | Rejected |
@@ -128,7 +128,7 @@ Cold time per call is the median of 40 interleaved runs of `node` on a bundle, w
 - sh-syntax needs a separate `main.wasm` file next to `index.cjs`. The `sh-syntax/sync` entry reads `../../main.wasm` relative to the bundle, which fails in `plugin/dist`. The workable route is the async `getProcessor(bytes)` from the main entry, which makes `parse` asynchronous. The `parse` of `shell.js` is synchronous today.
 - tree-sitter-bash needs two WebAssembly files and an asynchronous initialisation (`Parser.init`, `Language.load`).
 
-## Decision (proposed)
+## Decision
 
 Choose `unbash`.
 
@@ -139,7 +139,7 @@ Reasons:
 3. It needs no WebAssembly file, no asynchronous start and no change to the build.
 4. It decodes `$'...'` itself, which closes #28 without new code.
 
-Risks and conditions for the build phase:
+Risks and the controls built for them (details in "Phase 2 record"):
 
 - Maintenance: one maintainer and a repository under 10 months old. Pin the exact version (`6.0.6`) in `package.json` and the lockfile. The bundle carries the code, so a later upstream change cannot alter a shipped plugin.
 - Verified against one bash only (5.2.21). Before merge, run a differential test against bash in a sandbox, with mutations of corpus B, and add the 137 shapes as permanent tests.
@@ -148,7 +148,120 @@ Risks and conditions for the build phase:
 - Keep re-parsing strings that carry commands (`eval`, `sh -c`, `trap`, `xargs`, here-strings). No parser reads them.
 - Fallback: if the owner will not accept the dependency profile, choose `sh-syntax`. Then the gate also needs a bash-specific here-doc check (a line that starts with the delimiter and holds `)` inside `$( )` or `<( )` denies), asynchronous parsing and a `main.wasm` file in `plugin/dist`.
 
-## Consequences
+## Phase 2 record
+
+This section answers the 14 conditions of the Solution Architect review (PR #32, comment 7885576411).
+
+### Condition table
+
+| # | Condition | Status | Where |
+|---|-----------|--------|-------|
+| 1 | Exhaustive walker, fail closed on unknown nodes and fields | Met | `src/plugin/syntax.js` (`KEYS` table, `check`). Test: `test/plugin/syntax.test.js` |
+| 2 | Every place that can hold a command, lossy `$'...'` is dynamic | Met | 55 places in `syntax.test.js`. Lossy ANSI-C and `{a,b}` set `dyn` |
+| 3 | Commit the 137 shapes with recorded bash 5.2.21 results and the harness | Met | `test/differential/`, `test/plugin/shapes.test.js` |
+| 4 | Differential fuzz against bash 5.2, 5.3, dash and busybox `ash` | Met locally, CI job added | See "Differential fuzz" |
+| 5 | Verify the shell of the Bash tool | Met, one residual | `docs/verification/claude-code-shell.md` |
+| 6 | Latency budget, p50 and p95 on the real `run.sh` path | Met | See "Latency budget" |
+| 7 | Cap from the budget, timeout behaviour | Met | See "Caps and timeouts" |
+| 8 | Exact pin, integrity hash, tarball compared with source, 6.0.5 or 6.0.6 | Met | See "Supply chain" |
+| 9 | Update policy and named fallback | Met | See "Update policy" |
+| 10 | Licence notice in `plugin/dist` | Met | `scripts/build.mjs`, `plugin/dist/licenses.txt`, layout test |
+| 11 | List every changed verdict, file tickets | Met | See "Verdict changes". Tickets #33, #34, #35 |
+| 12 | One adapter module owns the parser import | Met | `src/plugin/syntax.js` is the only importer. `shell.js` and `rules.js` use own node types |
+| 13 | Design 10.2 and AgDR-0002 notes | Met | `docs/design/ci-guard.md`, AgDR-0002 options table |
+| 14 | Rollback path | Met | See "Rollback" |
+
+### Latency budget
+
+Targets (from the review, set by this record): p50 at or below 100 ms and p95 at or below 150 ms for a typical command on the real `plugin/hooks/run.sh bash-gate` path. At the caps, at or below 500 ms. Added size in `plugin/dist` at or below 400 KB.
+
+Measured on 2026-12-20, 100 interleaved runs per case, after the machine load fell (the first attempt ran at load 25 and is discarded):
+
+| Case | Before (main 65d8810) | After |
+|------|-----------------------|-------|
+| Typical `git add ... && git commit ... && git push` | p50 75 ms, p95 115 ms | p50 89 ms, p95 131 ms |
+| Commit with a here-doc substitution | p50 83 ms, p95 201 ms | p50 97 ms, p95 202 ms |
+| 512 `$(x ` openers (the opener cap) | p50 77 ms, p95 100 ms | p50 158 ms, p95 239 ms |
+| 60,000 characters, 30,000 commands (near the text cap) | not measured | p50 270 ms, p95 379 ms |
+
+The build grows `plugin/dist/index.cjs` from 71,648 to about 302,000 bytes, plus 971 bytes of `licenses.txt`. This is about 231 KB. All targets hold.
+
+### Caps and timeouts
+
+- Claude Code documents a 600 second default timeout for a command hook. "On `PreToolUse`, a timed-out `command` ... hook doesn't block the tool call." The field `"onFailure": "block"` makes a failure or a timeout block the call (needs Claude Code 2.1.295 or later). Source: [hooks reference](https://code.claude.com/docs/en/hooks).
+- Decision: the Bash gate entry in `plugin/hooks/hooks.json` sets `"timeout": 10` and `"onFailure": "block"`.
+- The parser is synchronous and cannot be interrupted, so a deadline alone is not enough. The caps bound the parse. A text over 65,536 characters or with more than 512 `$(` openers is denied before parsing, with `E-toolong`. A distinct reason says "shorten it", where `E-unreadable` says "fix the syntax".
+- The walk has its own 2 second deadline and denies at the deadline.
+- The caps come from measurement. Unclosed `$(` runs cost 5 ms at 128 openers, 13 ms at 512 and 27 ms at 1,024 (super-linear, upstream issue 36). Long texts cost about 135 ms at 128 KiB for 60,000 commands, so the text cap is 64 KiB. A backtick run costs under 25 ms at 64 KiB, so backticks are not counted. The longest everyday command in the test list is 90 characters.
+- Residual: Claude Code older than 2.1.295 ignores `onFailure`. The caps keep the hook far under 10 seconds anyway.
+
+### Supply chain
+
+- `package.json` pins `"unbash": "6.0.6"` with no range. `package-lock.json` holds `integrity` `sha512-1PnNuUgmJofwJNBuwpzV2EbopxyF+Y2lx25oQQ/PnVHGXLrWKUOQKrZXK7es5eg1vPjprbpu7NBDSegtfryHdw==`. A layout test fails when either changes.
+- The npm metadata has no `gitHead` and the package has no provenance. So the tarball was compared by hand. `npm pack unbash@6.0.6` gave `unbash-6.0.6.tgz`. The git tag `6.0.6` resolves to commit `e79eaa70a39fc4938706fa20ff9bbef03c3a044e` ("Release 6.0.6", 2026-12-06). A `tsc -p tsconfig.build.json` build of that tag (TypeScript from the `^7.0.2` range of its `package.json`) gave a `dist` directory that `diff -r` shows identical to the `dist` in the tarball (40 files). The tarball `package.json` is identical to the tag.
+- Why 6.0.6 and not 6.0.5: 6.0.5 misreads `<<` inside `$[...]` or an array subscript within a multi-line `$(...)` as a here-doc opener (upstream issue 35, closed in 6.0.6). That is a false reject, which fails closed. 6.0.6 adds the slow path of issue 36. The caps bound that path to about 240 ms. 6.0.6 is the version that the whole evaluation measured, so it is the version the evidence covers.
+- The bundle carries the code, so a later upstream change cannot alter a shipped plugin. The ISC notice ships in `plugin/dist/licenses.txt`.
+
+### Update policy
+
+- No automatic bumps. `unbash` must stay out of any Dependabot or Renovate auto-merge. The repository has no such configuration today.
+- Each bump is its own PR. It needs: a review of the upstream source diff between the pinned and the new tag, a tarball-versus-source comparison as above, the differential fuzz run again (the CI job runs it for a change to `package-lock.json`), the shape tests, and a Rex review.
+- A change in any verdict adds an addendum to this AgDR.
+- The major version changes often (6.0.0 to 6.0.6 in seven weeks). Expect node-shape changes. The adapter fails closed on a shape it does not know, so a surprise denies and does not allow.
+- Fallback 1: if the maintainer stops, vendor a fork at the pinned commit. The ISC licence allows it. The adapter is the only file that changes.
+- Fallback 2: `sh-syntax` plus a bash-specific here-doc check (a line that starts with the delimiter and holds `)` inside `$( )` or `<( )` denies), asynchronous parsing and a `main.wasm` file in `plugin/dist`.
+
+### Differential fuzz
+
+- The harness is `test/differential/harness.mjs`. It runs each text in real shells with an empty working directory and a PATH that holds only a `zz` stub, then asks `parse()` the same question. A hidden command is a text where a shell ran `zz`, the parse is readable, no command has an unknown stdin, and no command is `zz`. Pass means zero hidden commands.
+- Local run on 2026-12-20: 3,669 texts (137 shapes, 1,032 corpus texts, 2,500 seeded mutations, seed 7) in four shells.
+
+| Shell | Texts where `zz` ran | Found by the parse | Denied by the parser or the stdin rule | Hidden |
+|-------|----------------------|--------------------|----------------------------------------|--------|
+| GNU bash 5.2.21 | 427 | 355 | 72 | 0 |
+| GNU bash 5.3.0 (built from the GNU source) | 430 | 358 | 72 | 0 |
+| dash (Ubuntu package) | 246 | 213 | 33 | 0 |
+| busybox `ash` | 450 | 381 | 69 | 0 |
+
+- Bash 5.3.0 came from `https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz`. The SHA-256 is `0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba`. The mirror `ftpmirror.gnu.org` gave the same hash. `gpgv` with the GNU keyring reported a good signature from Chet Ramey (key `7C0135FB088AAF6C66C650B9BB5869F064EA74AB`). Nothing was installed on the host: the build ran in a scratch directory.
+- The earlier first runs of the harness found 25 apparent hidden commands. All were texts where the gate denies through `E-stdin` (a loop that runs `eval "$l"` on text from `read`), which the first version of the harness did not count. The harness now counts a stdin rule denial as a denial, as the gate does.
+- CI: the job `differential` in `.github/workflows/ci.yml` installs dash and busybox with apt on the GitHub-hosted runner, builds bash 5.3 from the GNU source after the checksum and signature check, and runs 20,000 mutations. It runs for a change to `shell.js`, `syntax.js`, `package-lock.json` or `test/differential/`, on pushes to main, weekly, and on demand. It has not run on a GitHub runner yet. The first run on PR #32 is the proof.
+- Known residuals: none matched. The file `test/differential/residuals.json` is absent. A residual would be listed there with its reason.
+
+### Shell assumption
+
+Claude Code runs the Bash tool in the user's shell, bash or zsh. The gate models bash. Zsh-only syntax is a named residual (README, design 10.2). Ticket #35 tracks a probe and a decision. Details: `docs/verification/claude-code-shell.md`.
+
+### Verdict changes
+
+All 253 existing tests in the plugin suites pass with the new parser, except the cases below. Each changed assertion is in `test/plugin/stdin-edges.test.js` or `test/plugin/unreadable.test.js`.
+
+| Test | Input | Old verdict | New verdict | Reason |
+|------|-------|-------------|-------------|--------|
+| `B1, N1` (stdin-edges) | `printf '%s\n' $'\x67h' \| sh` | `E-stdin` (backslash in the argument) | no denial, the text is `gh` | `$'\x67h'` is decoded (#28). `gh` alone is not gated. A new assertion covers `$'\x67h pr ready 42'`, which needs the `ready` approval |
+| `R7` (stdin-edges) | `cat <(case x in a\|esac) ... esac)` and the 9 other `esac` pattern forms | `ready` approval needed | `E-unreadable` | `unbash` rejects `esac` as a pattern. Accepted over-denial. Ticket #33 |
+| `R7b` (stdin-edges) | `case $((1)) $(echo in) in in\|case) ...` | `ready` approval needed | `E-unreadable` | Two words in the `case` subject are a bash syntax error. The old scanner allowed it |
+| `the gate denies a command the parser cannot read` (unreadable) | `sh <<'EO F'` with a body | `E-unreadable` | read, the body is the stdin text of `sh`, `ready` approval needed | `EO F` is a valid quoted delimiter. The new test "a here-doc delimiter with a space is read" holds it |
+| `a here-doc line that starts with the delimiter` (unreadable) | `x=$(cat <<EOF`, `body`, `EOF`, `)`, a command, `EOF`, `)` | readable | `E-unreadable` | The stray `EOF` and `)` are a bash syntax error. Bash runs the command line before it |
+
+The three over-detections (`${x/$(zz)/}`, `"${x:+$(zz)}"`, `coproc zz` inside `$(...)`) show a command that bash does not run in the probe. They cause no new test failure. They are false denials at worst.
+
+New denials of text that bash accepts: the 10 `esac` forms only.
+
+### Rollback
+
+- Revert the Phase 2 PR and bump the plugin version (0.3.1 or later). The committed `plugin/dist` returns to the old bundle.
+- Consumers receive the rollback only when they update the plugin. A reinstall of 0.3.0 keeps the new parser.
+- The old parser stays only in the commit log (main at 65d8810, before this PR). No parallel run.
+- A parallel run was considered for the first release: both parsers run and the gate denies when they disagree. It was rejected. It keeps the old scanner's false denials, doubles the code under test and keeps the code that needed 6 review rounds. The differential fuzz gives the safety evidence that a parallel run would give.
+
+### Tracked debt
+
+- #33: `esac` as a `case` pattern (accepted over-denial).
+- #34: upstream issue 36 and the caps.
+- #35: zsh and the shell of the Bash tool.
+
+## Consequences (as built)
 
 - Phase 2 replaces tokenising, quote handling, substitution, here-doc and `case` scanning in `shell.js` with a walk over the unbash tree. `rules.js`, `analyze` and the reason codes stay.
 - The 10 unbash false rejects (`esac` as a pattern) become a documented accepted over-denial.

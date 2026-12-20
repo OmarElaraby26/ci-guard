@@ -24,7 +24,7 @@ category: tech-stack
 | Option | Pros | Cons |
 |--------|------|------|
 | `shell-quote` | Maintained | Does not model heredocs, `$(...)` or `sh -c` recursion, so the gate needs its own layer anyway. Adds a bundled dependency |
-| Small in-repo parser (chosen) | Models what the rules need. No dependency. Fully tested | Smaller than a shell. Some spellings escape (listed in README residuals) |
+| Small in-repo parser (chosen, superseded in part by AgDR-0005: the parser is now `unbash` behind one adapter) | Models what the rules need. No dependency. Fully tested | Smaller than a shell. Some spellings escape (listed in README residuals) |
 | Find Claude Code by process name | Simple | A renamed or `node`-launched nested session is skipped. Rejected by ADR-0002 |
 | Structural walk from `run.sh` (chosen) | Independent of names. Proved on Linux | Needs `/proc`. macOS fails closed until proved |
 | `run.sh` execs node | One process fewer | Removes the `run.sh` link the walk checks. The `sh -c` wrapper may then exec as well on some shells |

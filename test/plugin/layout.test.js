@@ -29,6 +29,28 @@ test('hook wiring: matchers, entrypoints, and never UserPromptSubmit', () => {
   assert.ok(!JSON.stringify(h).includes('UserPromptSubmit'));
 });
 
+test('the Bash gate hook blocks on a failure or a timeout (AgDR-0005, condition 7)', () => {
+  const [bashHook] = json('plugin/hooks/hooks.json').hooks.PreToolUse[0].hooks;
+  assert.equal(bashHook.onFailure, 'block'); // Claude Code lets a timed-out PreToolUse hook through otherwise
+  assert.ok(bashHook.timeout > 0 && bashHook.timeout <= 10);
+});
+
+test('the plugin ships the licence notice of the bundled parser (AgDR-0005, condition 10)', () => {
+  const text = readFileSync(url('plugin/dist/licenses.txt'), 'utf8');
+  assert.match(text, /unbash@6\.0\.6 \(ISC\)/);
+  assert.match(text, /Permission to use, copy, modify, and\/or distribute/);
+  assert.equal(json('plugin/.claude-plugin/plugin.json').version, '0.3.0');
+});
+
+test('unbash is pinned exactly, with the reviewed integrity hash (AgDR-0005, condition 8)', () => {
+  assert.equal(json('package.json').dependencies.unbash, '6.0.6');
+  const lock = json('package-lock.json');
+  assert.equal(lock.packages[''].dependencies.unbash, '6.0.6');
+  const entry = lock.packages['node_modules/unbash'];
+  assert.equal(entry.version, '6.0.6');
+  assert.equal(entry.integrity, 'sha512-1PnNuUgmJofwJNBuwpzV2EbopxyF+Y2lx25oQQ/PnVHGXLrWKUOQKrZXK7es5eg1vPjprbpu7NBDSegtfryHdw==');
+});
+
 test('the approve skill cannot be invoked by the model and carries no instruction', () => {
   const text = readFileSync(url('plugin/skills/approve/SKILL.md'), 'utf8');
   const fm = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text);

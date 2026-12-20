@@ -25,7 +25,7 @@ function packageDir(input) {
 // Third-party licence notices for everything that ends up in the bundle.
 function licenseText(inputs) {
   const dirs = [...new Set(Object.keys(inputs).map(packageDir).filter(Boolean))].sort();
-  const out = ['Third-party notices for the bundled dependencies of this action.\n'];
+  const out = ['Third-party notices for the bundled dependencies.\n'];
   for (const dir of dirs) {
     const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
     const file = readdirSync(dir).find((n) => /^(licen[sc]e|copying)(\.|$)/i.test(n));
@@ -44,9 +44,11 @@ for (const name of ['guard', 'summary']) {
   writeFileSync(`actions/${name}/dist/licenses.txt`, licenseText(result.metafile.inputs));
 }
 
-// The Claude Code plugin entrypoint. No third-party code is bundled.
-await build({
+// The Claude Code plugin entrypoint. It bundles the shell parser `unbash` (AgDR-0005), so the
+// licence notice ships next to it.
+const plugin = await build({
   ...common,
   entryPoints: ['src/plugin/main.js'],
   outfile: 'plugin/dist/index.cjs',
 });
+writeFileSync('plugin/dist/licenses.txt', licenseText(plugin.metafile.inputs));

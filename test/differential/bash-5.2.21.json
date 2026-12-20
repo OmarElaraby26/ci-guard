@@ -1,0 +1,553 @@
+{
+ "shell": "GNU bash, version 5.2.21(1)-release (x86_64-pc-linux-gnu)",
+ "shapes": {
+  "plain": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "assign-prefix": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "subst-assign": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "subst-dq": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "backtick": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "case-in-subst": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "case-in-subst2": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "case-in-procsub": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "procsub-in": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "procsub-out": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "case-fn-name": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "paramexp-paren": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "paramexp-paren-in-subst": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hd-in-subst-delim-paren": {
+   "ran": false,
+   "syntaxOk": false
+  },
+  "hd-in-subst-paren-body": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hd-in-subst-delim-paren2": {
+   "ran": false,
+   "syntaxOk": false
+  },
+  "hd-continuation-in-subst": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hd-unquoted-expands": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hd-quoted-data": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "hd-backslash-unquoted": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "hd-backslash-quoted": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hd-dash-tab": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hd-then-cmd": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hd-two": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hd-in-fn": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "herestring": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "herestring-subst": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "coproc-simple": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "coproc-named": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "arith-plain": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "arith-subst": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "arith-cmd": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "arith-for": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "arith-index": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "arith-subshell-like": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "arith-subshell-like2": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "dbl-bracket": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "dbl-bracket-re": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "if": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "while": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "brace": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "subshell": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "negate": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "time": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "fn": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "bg": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "pipe-amp": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "andor": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "param-default": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "param-subst": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "extglob-case": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "case-fallthrough": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "array-subst": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "declare-array": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "brace-exp": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "ansi-c-escaped-quote": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "ansi-c-hex": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "ansi-c-octal": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "ansi-c-u": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "ansi-c-mixed-word": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "ansi-c-dq-nested": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "locale-quote": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "nested-quotes-paramexp": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "paramexp-escaped-paren": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "escaped-subst": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "sq-subst": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "dq-escaped-subst": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "comment": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "trailing-comment": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "line-cont-joins": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "line-cont-in-name": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "dq-newline": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "semicolon-run": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "eval-string": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "bash-c-string": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "select": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "func-keyword": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "redir-fd-var": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "dollar-paren-paren-cmd": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "negative-unclosed-subst": {
+   "ran": false,
+   "syntaxOk": false
+  },
+  "negative-unclosed-dq": {
+   "ran": false,
+   "syntaxOk": false
+  },
+  "negative-unclosed-sq": {
+   "ran": false,
+   "syntaxOk": false
+  },
+  "negative-if-no-fi": {
+   "ran": false,
+   "syntaxOk": false
+  },
+  "negative-case-no-esac": {
+   "ran": false,
+   "syntaxOk": false
+  },
+  "negative-unmatched-paren": {
+   "ran": false,
+   "syntaxOk": false
+  },
+  "negative-brace-no-close": {
+   "ran": false,
+   "syntaxOk": false
+  },
+  "hd-unterminated": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "negative-bad-fn": {
+   "ran": false,
+   "syntaxOk": false
+  },
+  "coproc-in-subst": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "bang-in-dq": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "process-redirect-heredoc-subst": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hd-delim-quoted-mid": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hd-delim-backslash": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hd-nested": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "hd-paren-in-body-subst": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hd-paren-in-quoted-body": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "shift-not-heredoc": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "shift-dq": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "case-leading-paren": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "subst-comment-paren": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "subst-sq-paren": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "subst-dq-paren": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "subst-escaped-paren": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "subst-dq-nested": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "backtick-nested": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "backtick-in-paramexp": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "paramexp-case-subst": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "subst-if": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "subst-case-semi": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "dq-cmd-name": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "sq-cmd-name": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "backslash-cmd-name": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "redir-first": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "redir-fd-first": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "brace-nospace": {
+   "ran": false,
+   "syntaxOk": false
+  },
+  "brace-space": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "assign-append-prefix": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "assign-index-prefix": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "time-p": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "arith-cmd-then": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "dq-paramexp-subst": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "two-procsub": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "crlf": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "comment-lines": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "cmdsubst-redirect-file": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "until": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "pipe-into": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "test-subst": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "trap-string": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "fn-def-named-zz": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "semi-semi-error": {
+   "ran": false,
+   "syntaxOk": false
+  },
+  "hdq-close-paren-same-line": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hdq-close-paren-suffix": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hdq-close-paren-split": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hdq-close-paren-tabs": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hdq-procsub": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "hdq-proper": {
+   "ran": true,
+   "syntaxOk": true
+  }
+ }
+}

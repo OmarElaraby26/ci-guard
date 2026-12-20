@@ -29,7 +29,6 @@ const covered = (c) => {
 
 test('the gate denies a command the parser cannot read, with E-unreadable, before any other rule', async () => {
   for (const c of [
-    `sh <<'EO F'\n${READY}\nEO F`, // the shape of the ticket
     `echo 'unterminated ${READY}`,
     `echo $(${READY}`,
     `echo \`${READY}`,
@@ -45,6 +44,13 @@ test('the gate denies a command the parser cannot read, with E-unreadable, befor
     assert.ok(isDeny(r), `${c}: denied`);
     assert.match(reason(r), new RegExp(UNREADABLE_CODE), c);
   }
+});
+
+test('a here-doc delimiter with a space is read by the parser (it was unreadable before AgDR-0005)', () => {
+  const c = `sh <<'EO F'\n${READY}\nEO F`;
+  const p = parse(c);
+  assert.equal(p.unreadable, false);
+  assert.ok(p.commands.some((x) => x.argv.join(' ') === READY), 'the body is read as the stdin text of sh');
 });
 
 test('the unreadable deny wins over a missing data folder and spends no approval', async () => {
@@ -141,7 +147,9 @@ test('a here-doc line that starts with the delimiter but is not exactly it is un
     assert.ok(isDeny(await bashGate(bash(c), deps())), c);
   }
   // the exact terminator, then the closing paren on the next line, stays readable
-  for (const c of [`x=$(cat <<EOF\nbody\nEOF\n)\n${READY}\nEOF\n)`, `x=$(cat <<-EOF\n\tbody\n\tEOF\n)`, `x=$(cat <<'EOF'\nEOFx is text\nEOF\n)`.replace('EOFx is text', 'text EOF')]) {
+  // the stray `EOF` and `)` at the end are a bash syntax error, so the text is unreadable
+  assert.equal(parse(`x=$(cat <<EOF\nbody\nEOF\n)\n${READY}\nEOF\n)`).unreadable, true);
+  for (const c of [`x=$(cat <<-EOF\n\tbody\n\tEOF\n)`, `x=$(cat <<'EOF'\nEOFx is text\nEOF\n)`.replace('EOFx is text', 'text EOF')]) {
     assert.equal(parse(c).unreadable, false, c);
   }
 });
