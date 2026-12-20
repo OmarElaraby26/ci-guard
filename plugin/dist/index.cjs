@@ -217,6 +217,22 @@ function isArithmetic(inner) {
   }
   return d === 0;
 }
+function heredocLine(text, j, quoted, strip) {
+  const n = text.length;
+  const from = j;
+  let e = text.indexOf("\n", j);
+  if (e < 0) e = n;
+  let line = text.slice(j, e);
+  j = Math.min(e + 1, n);
+  while (!quoted && /(^|[^\\])(\\\\)*\\$/.test(line) && j < n) {
+    e = text.indexOf("\n", j);
+    if (e < 0) e = n;
+    line = line.slice(0, -1) + text.slice(j, e);
+    j = Math.min(e + 1, n);
+  }
+  const raw = text.slice(from, Math.max(from, j - 1 < n && text[j - 1] === "\n" ? j - 1 : j));
+  return { body: strip ? line.replace(/^\t+/, "") : line, raw: strip ? raw.replace(/^\t+/, "") : raw, next: j };
+}
 var CMD_WORDS = /* @__PURE__ */ new Set(["then", "do", "else", "elif", "while", "until", "if", "time"]);
 function scanClose(text, start, open, close, caseAware) {
   const n = text.length;
@@ -235,17 +251,8 @@ function scanClose(text, start, open, close, caseAware) {
       for (const h of heredocs) {
         for (; ; ) {
           if (j >= n) return -1;
-          let e = text.indexOf("\n", j);
-          if (e < 0) e = n;
-          let line = text.slice(j, e);
-          j = Math.min(e + 1, n);
-          while (!h.quoted && /(^|[^\\])(\\\\)*\\$/.test(line) && j < n) {
-            e = text.indexOf("\n", j);
-            if (e < 0) e = n;
-            line = line.slice(0, -1) + text.slice(j, e);
-            j = Math.min(e + 1, n);
-          }
-          const body = h.strip ? line.replace(/^\t+/, "") : line;
+          const { body, next } = heredocLine(text, j, h.quoted, h.strip);
+          j = next;
           if (body === h.word) break;
           if (h.word !== "" && body.startsWith(h.word) && body.includes(")")) return -1;
         }
@@ -386,13 +393,10 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
           const lines = [];
           for (; ; ) {
             if (i >= n) break;
-            let e = text.indexOf("\n", i);
-            if (e < 0) e = n;
-            const line = text.slice(i, e);
-            i = Math.min(e + 1, n);
-            const body = h.strip ? line.replace(/^\t+/, "") : line;
+            const { body, raw, next } = heredocLine(text, i, h.quoted, h.strip);
+            i = next;
             if (body === h.word) break;
-            lines.push(body);
+            lines.push(raw);
           }
           h.desc.body = lines.length ? `${lines.join("\n")}
 ` : "";

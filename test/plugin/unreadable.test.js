@@ -168,6 +168,20 @@ test('an unquoted here-doc joins a backslash-newline before the delimiter check,
   }
 });
 
+test('a top-level here-doc joins a backslash-newline the same way', () => {
+  const ran = (c) => parse(c).commands.some((x) => x.argv.join(' ') === READY);
+  for (const c of [
+    `cat <<EOF\nbody\nEO\\\nF\n${READY}\nEOF`,
+    `cat <<EOF\nbody\nE\\\nO\\\nF\n${READY}\nEOF`,
+    `cat <<-EOF\n\tbody\n\tEO\\\nF\n${READY}\nEOF`,
+    `cat <<EOF | cat\nEO\\\nF\n${READY}\nEOF`,
+  ]) assert.ok(ran(c), c);
+  // control: a quoted delimiter joins nothing, so the command stays in the body
+  assert.equal(ran(`cat <<'EOF'\nbody\nEO\\\nF\n${READY}\nEOF`), false);
+  // an even number of trailing backslashes joins nothing
+  assert.equal(ran(`cat <<EOF\nEO\\\\\nF\n${READY}\nEOF`), false);
+});
+
 test('escaped backticks nest, and an unterminated ANSI-C quote is unreadable', () => {
   const p = parse(`echo \`echo \\\`${READY}\\\`\``);
   assert.equal(p.unreadable, false);

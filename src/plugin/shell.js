@@ -251,6 +251,27 @@ function isArithmetic(inner) {
   return d === 0;
 }
 
+// One logical line of a here-doc body that starts at `j`: { body, next }. An unquoted body joins
+// a line that ends in a backslash with the next one before the delimiter check, so `EO\` + `F`
+// is `EOF`. A quoted body does not. `<<-` strips the leading tabs. `raw` keeps the text as written,
+// so a backslash in a body still makes it not a literal.
+function heredocLine(text, j, quoted, strip) {
+  const n = text.length;
+  const from = j;
+  let e = text.indexOf('\n', j);
+  if (e < 0) e = n;
+  let line = text.slice(j, e);
+  j = Math.min(e + 1, n);
+  while (!quoted && /(^|[^\\])(\\\\)*\\$/.test(line) && j < n) {
+    e = text.indexOf('\n', j);
+    if (e < 0) e = n;
+    line = line.slice(0, -1) + text.slice(j, e);
+    j = Math.min(e + 1, n);
+  }
+  const raw = text.slice(from, Math.max(from, j - 1 < n && text[j - 1] === '\n' ? j - 1 : j));
+  return { body: strip ? line.replace(/^\t+/, '') : line, raw: strip ? raw.replace(/^\t+/, '') : raw, next: j };
+}
+
 // Index of the closer that matches an opener just before `start`, or -1. For `(` it skips
 // quotes, escapes and backticks. With `caseAware` it also skips comments and the `)` that ends a
 // `case` pattern. `case` and `esac` count only as words at the start of a command, outside
@@ -278,19 +299,8 @@ function scanClose(text, start, open, close, caseAware) {
       for (const h of heredocs) {
         for (;;) {
           if (j >= n) return -1;
-          let e = text.indexOf('\n', j);
-          if (e < 0) e = n;
-          let line = text.slice(j, e);
-          j = Math.min(e + 1, n);
-          // an unquoted body joins a line that ends in a backslash with the next one before the
-          // delimiter check, so `EO\` + `F` is `EOF`. A quoted body does not.
-          while (!h.quoted && /(^|[^\\])(\\\\)*\\$/.test(line) && j < n) {
-            e = text.indexOf('\n', j);
-            if (e < 0) e = n;
-            line = line.slice(0, -1) + text.slice(j, e);
-            j = Math.min(e + 1, n);
-          }
-          const body = h.strip ? line.replace(/^\t+/, '') : line;
+          const { body, next } = heredocLine(text, j, h.quoted, h.strip);
+          j = next;
           if (body === h.word) break;
           // bash 5.2 also ends the here-doc at `EOF)` and runs the rest of the line. Unreadable.
           if (h.word !== '' && body.startsWith(h.word) && body.includes(')')) return -1;
@@ -441,13 +451,10 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
           const lines = [];
           for (;;) {
             if (i >= n) break;
-            let e = text.indexOf('\n', i);
-            if (e < 0) e = n;
-            const line = text.slice(i, e);
-            i = Math.min(e + 1, n);
-            const body = h.strip ? line.replace(/^\t+/, '') : line;
+            const { body, raw, next } = heredocLine(text, i, h.quoted, h.strip);
+            i = next;
             if (body === h.word) break;
-            lines.push(body);
+            lines.push(raw);
           }
           h.desc.body = lines.length ? `${lines.join('\n')}\n` : '';
           // an unquoted body is expanded, so a substitution in it runs
