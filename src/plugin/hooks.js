@@ -32,6 +32,10 @@ export function parseRepo(text) {
 
 // ------------------------------------------------------------- bash-gate
 
+export const UNREADABLE_CODE = 'E-unreadable';
+export const UNREADABLE_REASON =
+  `ci-guard ${UNREADABLE_CODE}: the gate cannot read this shell command (an unclosed quote, \`$(\`, \`\${\` or backtick, a here-doc delimiter with a space, a \`case\` it cannot follow, or nesting deeper than 6), so it cannot tell whether it runs a guarded command. Denied, not allowed. Split it into simpler commands, or write the script to a file and run the file.`;
+
 export async function bashGate(payload, deps) {
   const command = payload?.tool_input?.command;
   if (typeof command !== 'string') return null;
@@ -40,6 +44,9 @@ export async function bashGate(payload, deps) {
     return preDeny('ci-guard: Bash access to the plugin data folder is denied. Approvals come only from the typed command.');
   }
   const parsed = parse(command);
+  // Fail closed (#27): a command the parser cannot read may hold a gated command, so no other
+  // rule can vouch for it. This check comes before every other rule.
+  if (parsed.unreadable) return preDeny(UNREADABLE_REASON);
   const ctx = deps.context(payload);
   const { denies, needs } = await analyze(parsed.commands, ctx);
   if (denies.length) return preDeny(denies.map((d) => d.reason).join(' '));

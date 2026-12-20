@@ -182,25 +182,56 @@ function shellArgs(argv) {
   const operand = k < argv.length ? k : -1;
   return { c, operand, reads: c ? s : s || i || operand < 0 };
 }
-function scanSubstitutions(body, onInner) {
+function readBacktick(text, i) {
+  let inner = "";
+  for (let j = i + 1; j < text.length; j++) {
+    const ch = text[j];
+    if (ch === "`") return { end: j, inner };
+    if (ch === "\\" && "`\\$".includes(text[j + 1] ?? "")) inner += text[++j];
+    else inner += ch;
+  }
+  return null;
+}
+function scanSubstitutions(body, onInner, onBad) {
   for (let i = 0; i < body.length; i++) {
     if (body[i] === "\\") i++;
     else if (body[i] === "`") {
-      const e = body.indexOf("`", i + 1);
-      if (e < 0) return;
-      onInner(body.slice(i + 1, e));
+      const b = readBacktick(body, i);
+      if (!b) return onBad();
+      onInner(b.inner);
+      i = b.end;
+    } else if (body[i] === "$" && body[i + 1] === "(") {
+      const e = scanClose(body, i + 2, "(", ")", true);
+      if (e < 0) return onBad();
+      onInner(body.slice(i + 2, e));
       i = e;
-    } else if (body[i] === "$" && body[i + 1] === "(" && body[i + 2] !== "(") {
-      let d = 1;
-      let j = i + 2;
-      for (; j < body.length && d; j++) {
-        if (body[j] === "(") d++;
-        else if (body[j] === ")") d--;
-      }
-      onInner(body.slice(i + 2, j - 1));
-      i = j - 1;
     }
   }
+}
+function isArithmetic(inner) {
+  if (inner[inner.length - 1] !== ")") return false;
+  let d = 0;
+  for (const ch of inner.slice(1, -1)) {
+    if (ch === "(") d++;
+    else if (ch === ")" && --d < 0) return false;
+  }
+  return d === 0;
+}
+function heredocLine(text, j, quoted, strip) {
+  const n = text.length;
+  const from = j;
+  let e = text.indexOf("\n", j);
+  if (e < 0) e = n;
+  let line = text.slice(j, e);
+  j = Math.min(e + 1, n);
+  while (!quoted && /(^|[^\\])(\\\\)*\\$/.test(line) && j < n) {
+    e = text.indexOf("\n", j);
+    if (e < 0) e = n;
+    line = line.slice(0, -1) + text.slice(j, e);
+    j = Math.min(e + 1, n);
+  }
+  const raw = text.slice(from, Math.max(from, j - 1 < n && text[j - 1] === "\n" ? j - 1 : j));
+  return { body: strip ? line.replace(/^\t+/, "") : line, raw: strip ? raw.replace(/^\t+/, "") : raw, next: j };
 }
 var CMD_WORDS = /* @__PURE__ */ new Set(["then", "do", "else", "elif", "while", "until", "if", "time"]);
 function scanClose(text, start, open, close, caseAware) {
@@ -212,17 +243,45 @@ function scanClose(text, start, open, close, caseAware) {
   const cases = [];
   let pat = 0;
   let awaitIn = false;
+  const heredocs = [];
   while (j < n) {
     const ch = text[j];
-    if (ch === "\\") {
+    if (aware && ch === "\n" && heredocs.length) {
+      j++;
+      for (const h of heredocs) {
+        for (; ; ) {
+          if (j >= n) return -1;
+          const { body, next } = heredocLine(text, j, h.quoted, h.strip);
+          j = next;
+          if (body === h.word) break;
+          if (h.word !== "" && body.startsWith(h.word) && body.includes(")")) return -1;
+        }
+      }
+      heredocs.length = 0;
+      cmdStart = true;
+    } else if (aware && ch === "<" && text[j + 1] === "<" && text[j + 2] !== "<" && text[j - 1] !== "<") {
+      j += 2;
+      const strip = text[j] === "-";
+      if (strip) j++;
+      while (text[j] === " " || text[j] === "	") j++;
+      let word = "";
+      let quoted = false;
+      while (j < n && !/[\s;&|()<>]/.test(text[j])) {
+        if (text[j] !== "'" && text[j] !== '"' && text[j] !== "\\") word += text[j];
+        else quoted = true;
+        j++;
+      }
+      heredocs.push({ word, strip, quoted });
+      cmdStart = false;
+    } else if (ch === "\\") {
       j += 2;
       cmdStart = false;
-    } else if (ch === "'" && open === "(") {
+    } else if (ch === "'" && (open === "(" || open === "{")) {
       j = text.indexOf("'", j + 1);
       if (j < 0) return -1;
       j++;
       cmdStart = false;
-    } else if (ch === '"' && open === "(") {
+    } else if (ch === '"' && (open === "(" || open === "{")) {
       j++;
       while (j < n && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
       j++;
@@ -315,9 +374,9 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
     if (!heredocs.length) flush(st);
     return produced;
   };
-  const matching = (start, open, close) => {
-    const r = scanClose(text, start, open, close, true);
-    return r < 0 && open === "(" ? scanClose(text, start, open, close, false) : r;
+  const matching = (start, open, close) => scanClose(text, start, open, close, true);
+  const bad = () => {
+    out.unreadable = true;
   };
   const sub = (inner) => {
     parse(inner, depth + 1, out, inRepeat || pendingRepeat(st, words), ctxDesc(st, pendingStdin ?? pipeDesc));
@@ -334,17 +393,14 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
           const lines = [];
           for (; ; ) {
             if (i >= n) break;
-            let e = text.indexOf("\n", i);
-            if (e < 0) e = n;
-            const line = text.slice(i, e);
-            i = Math.min(e + 1, n);
-            const body = h.strip ? line.replace(/^\t+/, "") : line;
+            const { body, raw, next } = heredocLine(text, i, h.quoted, h.strip);
+            i = next;
             if (body === h.word) break;
-            lines.push(body);
+            lines.push(raw);
           }
           h.desc.body = lines.length ? `${lines.join("\n")}
 ` : "";
-          if (!h.desc.quoted) scanSubstitutions(h.desc.body, (inner) => sub(inner));
+          if (!h.desc.quoted) scanSubstitutions(h.desc.body, (inner) => sub(inner), bad);
         }
         heredocs = [];
         flush(st);
@@ -401,15 +457,15 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
             i = e + 1;
           }
         } else if (d === "`") {
-          const e = text.indexOf("`", i + 1);
-          if (e < 0) {
+          const b = readBacktick(text, i);
+          if (!b) {
             out.unreadable = true;
             i = n;
           } else {
-            sub(text.slice(i + 1, e));
+            sub(b.inner);
             w.dyn = true;
             w.s += "\0";
-            i = e + 1;
+            i = b.end + 1;
           }
         } else if (d === "$" && /[A-Za-z_{@*#?!0-9]/.test(text[i + 1] ?? "")) {
           w.dyn = true;
@@ -420,6 +476,7 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
           i++;
         }
       }
+      if (i >= n) out.unreadable = true;
       i++;
       continue;
     }
@@ -433,7 +490,9 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
           out.unreadable = true;
           i = n;
         } else {
-          if (!arith) sub(text.slice(i + 2, e));
+          const inner = text.slice(i + 2, e);
+          if (!arith || !isArithmetic(inner) || /[A-Za-z0-9_]\s+[A-Za-z_]/.test(inner)) sub(inner);
+          if (arith) scanSubstitutions(inner, sub, bad);
           w.dyn = true;
           w.s += "\0";
           i = e + 1;
@@ -442,11 +501,15 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
         const e = matching(i + 2, "{", "}");
         w.dyn = true;
         w.s += "\0";
+        if (e < 0) bad();
+        else scanSubstitutions(text.slice(i + 2, e), sub, bad);
         i = e < 0 ? n : e + 1;
       } else if (nx === "'") {
-        const e = text.indexOf("'", i + 2);
-        w.s += text.slice(i + 2, e < 0 ? n : e);
-        i = e < 0 ? n : e + 1;
+        let e = i + 2;
+        while (e < n && text[e] !== "'") e += text[e] === "\\" ? 2 : 1;
+        if (e >= n) bad();
+        w.s += text.slice(i + 2, Math.min(e, n));
+        i = Math.min(e + 1, n);
       } else {
         w.dyn = true;
         w.s += "$";
@@ -456,15 +519,15 @@ function parse(text, depth = 0, out = { commands: [], unreadable: false }, inRep
     }
     if (c === "`") {
       const w = startWord();
-      const e = text.indexOf("`", i + 1);
-      if (e < 0) {
+      const b = readBacktick(text, i);
+      if (!b) {
         out.unreadable = true;
         i = n;
       } else {
-        sub(text.slice(i + 1, e));
+        sub(b.inner);
         w.dyn = true;
         w.s += "\0";
-        i = e + 1;
+        i = b.end + 1;
       }
       continue;
     }
@@ -1521,6 +1584,8 @@ function parseRepo(text) {
   if (!m || !OWNER_RE.test(m[1]) || !NAME_RE.test(m[2]) || m[2] === "." || m[2] === "..") return null;
   return `${m[1]}/${m[2]}`;
 }
+var UNREADABLE_CODE = "E-unreadable";
+var UNREADABLE_REASON = `ci-guard ${UNREADABLE_CODE}: the gate cannot read this shell command (an unclosed quote, \`$(\`, \`\${\` or backtick, a here-doc delimiter with a space, a \`case\` it cannot follow, or nesting deeper than 6), so it cannot tell whether it runs a guarded command. Denied, not allowed. Split it into simpler commands, or write the script to a file and run the file.`;
 async function bashGate(payload, deps) {
   const command = payload?.tool_input?.command;
   if (typeof command !== "string") return null;
@@ -1529,6 +1594,7 @@ async function bashGate(payload, deps) {
     return preDeny("ci-guard: Bash access to the plugin data folder is denied. Approvals come only from the typed command.");
   }
   const parsed = parse(command);
+  if (parsed.unreadable) return preDeny(UNREADABLE_REASON);
   const ctx = deps.context(payload);
   const { denies, needs } = await analyze(parsed.commands, ctx);
   if (denies.length) return preDeny(denies.map((d) => d.reason).join(" "));

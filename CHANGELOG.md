@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- Plugin: the Bash gate now denies a command the parser cannot read, with `E-unreadable`, before any other rule (#27). It used to allow it. The parser also reports as unreadable what it used to guess: a `$(...)`, `${...}` or process substitution with no closer it can find (the fallback to the first `)` is gone), and an unterminated `"` or `$'...'`. It now finds a command inside `${...}` and `$((...))`, a here-doc body inside `$(...)` no longer ends the substitution, and escaped backticks nest. Plugin version 0.2.1, so a reinstall does not reuse the cached 0.2.0-slice1 build.
+
 ### Added
 
 - Claude Code plugin, slice 1 (#5): draft-only PRs, a typed `/ci-guard:approve ready|rerun` approval bound to session, process and head SHA, default-deny of unlisted GitHub API writes, and a backstop against nested sessions and keystroke injection. Allows `gh api` edits of PR and issue title or body, label changes and branch updates (a ready PR needs `/ci-guard:approve update`). Built-in aliases of guarded commands follow the rules of the canonical command. A guarded command inside a loop, a function, or under `watch`, `xargs`, `parallel`, `repeat` or `find -exec` is denied, because one approval covers one execution. Approvals work on Linux only; macOS fails closed.

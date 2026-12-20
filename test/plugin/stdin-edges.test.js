@@ -228,11 +228,12 @@ test('R5: case and esac count only as shell words, so a substitution is still fo
     `cat <(echo ';case a in b') ; ${READY} ; cat <(echo esac)`,
   ];
   for (const c of text) await needs(c, 'ready');
-  // a real case is still skipped, and a missing esac falls back to the first `)`
+  // a real case is still skipped
   await needs(`cat <(case x in x) ${READY};; esac); ${READY}`, 'ready', 'ready');
   await needs(`echo $(case x in (a|b) echo 1;; *) echo 2;; esac); ${READY}`, 'ready');
   await needs(`echo $(echo case a in b); ${READY}`, 'ready');
-  await needs(`echo $(case x in x) echo 1); ${READY}`, 'ready');
+  // a missing esac used to fall back to the first `)`. It is unreadable now (#27)
+  assert.equal(parse(`echo $(case x in x) echo 1); ${READY}`).unreadable, true);
 });
 
 test('R6: a nested paren in a case does not end the substitution early', async () => {
