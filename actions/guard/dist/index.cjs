@@ -83328,6 +83328,7 @@ var ci_guard_schema_default = {
         heavy: { type: "array", uniqueItems: true, items: { $ref: "#/$defs/jobId" } }
       }
     },
+    draft_only: { type: "array", uniqueItems: true, items: { $ref: "#/$defs/jobId" } },
     max_timeout_minutes: { type: "integer", minimum: 1, maximum: 360, default: 60 },
     require_sha_pins: { type: "boolean", default: true },
     protected_files: { type: "array", minItems: 1, items: { $ref: "#/$defs/glob" } },
@@ -83452,7 +83453,8 @@ function validateConfig(config, opts = {}) {
     ...config.classes.flatMap((c) => c.jobs.map((j) => [`class "${c.name}"`, j])),
     ...config.default_class.jobs.map((j) => ["default_class", j]),
     ...config.tiers.fast.map((j) => ["tiers.fast", j]),
-    ...config.tiers.heavy.map((j) => ["tiers.heavy", j])
+    ...config.tiers.heavy.map((j) => ["tiers.heavy", j]),
+    ...(config.draft_only ?? []).map((j) => ["draft_only", j])
   ];
   for (const [where2, job] of refs) {
     if (!known.has(job)) errors.push(`${where2} names job "${job}" that is not in jobs`);
@@ -83658,11 +83660,13 @@ function classify(config, files) {
 
 // src/core/events.js
 function decideJobs({ config, event, draft, files }) {
+  const draftOnly = new Set(config.draft_only ?? []);
   if (event !== "pull_request") {
-    return { classes: [], jobs: [...config.jobs], required: [...config.jobs] };
+    const all = config.jobs.filter((j) => !draftOnly.has(j));
+    return { classes: [], jobs: all, required: [...all] };
   }
   const { classes, jobs: needed } = classify(config, files);
-  const jobs = draft ? needed.filter((j) => config.tiers.fast.includes(j)) : needed;
+  const jobs = draft ? needed.filter((j) => config.tiers.fast.includes(j)) : needed.filter((j) => !draftOnly.has(j));
   return { classes, jobs, required: [...jobs] };
 }
 function needsBudgetRead({ event, draft }) {

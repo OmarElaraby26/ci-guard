@@ -107,3 +107,14 @@ test('a budget-skipped job is not required, so the summary stays green', () => {
   const needs = { guard: ok, lint: ok, test: ok, e2e: { result: 'skipped' } };
   assert.equal(evaluateSummary({ needs, required: d.required, guardJob: 'guard' }).ok, true);
 });
+
+test('draft_only job runs on a draft only, not on a ready pull request or a push', () => {
+  const c = { ...config, draft_only: ['test'] };
+  assert.deepEqual(decideJobs({ config: c, event: 'pull_request', draft: true, files: CODE }).jobs, ['lint', 'test']);
+  const ready = decideJobs({ config: c, event: 'pull_request', draft: false, files: CODE });
+  assert.deepEqual(ready.jobs, ['lint', 'e2e']);
+  assert.deepEqual(ready.required, ['lint', 'e2e']);
+  const push = decideJobs({ config: c, event: 'push', draft: false, files: [] });
+  assert.deepEqual(push.jobs, ['lint', 'e2e']);
+  assert.deepEqual(push.required, ['lint', 'e2e']);
+});

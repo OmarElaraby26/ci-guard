@@ -41,6 +41,7 @@ rejects('missing required key', (c) => { delete c.tiers; }, /tiers/);
 rejects('job in a class that is not in jobs', (c) => { c.classes[0].jobs = ['nope']; }, /not in jobs/);
 rejects('job in default_class that is not in jobs', (c) => { c.default_class.jobs.push('nope'); }, /default_class names job "nope"/);
 rejects('job in tiers that is not in jobs', (c) => { c.tiers.heavy.push('nope'); }, /tiers.heavy names job "nope"/);
+rejects('draft_only job that is not in jobs', (c) => { c.draft_only = ['nope']; }, /draft_only names job "nope" that is not in jobs/);
 rejects('job in no tier', (c) => { c.tiers.heavy = []; }, /job "e2e" must be in exactly one tier, found 0/);
 rejects('job in two tiers', (c) => { c.tiers.heavy.push('lint'); }, /job "lint" must be in exactly one tier, found 2/);
 rejects('warn not below block', (c) => { c.budget.warn_pct = 90; }, /warn_pct must be lower/);

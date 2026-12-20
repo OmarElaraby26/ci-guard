@@ -43,6 +43,7 @@ export function validateConfig(config, opts = {}) {
     ...config.default_class.jobs.map((j) => ['default_class', j]),
     ...config.tiers.fast.map((j) => ['tiers.fast', j]),
     ...config.tiers.heavy.map((j) => ['tiers.heavy', j]),
+    ...(config.draft_only ?? []).map((j) => ['draft_only', j]),
   ];
   for (const [where, job] of refs) {
     if (!known.has(job)) errors.push(`${where} names job "${job}" that is not in jobs`);

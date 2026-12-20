@@ -9,11 +9,13 @@ import { classify } from './classify.js';
  * @param {string[]} p.files changed paths (pull_request only)
  */
 export function decideJobs({ config, event, draft, files }) {
+  const draftOnly = new Set(config.draft_only ?? []);
   if (event !== 'pull_request') {
-    return { classes: [], jobs: [...config.jobs], required: [...config.jobs] };
+    const all = config.jobs.filter((j) => !draftOnly.has(j));
+    return { classes: [], jobs: all, required: [...all] };
   }
   const { classes, jobs: needed } = classify(config, files);
-  const jobs = draft ? needed.filter((j) => config.tiers.fast.includes(j)) : needed;
+  const jobs = draft ? needed.filter((j) => config.tiers.fast.includes(j)) : needed.filter((j) => !draftOnly.has(j));
   return { classes, jobs, required: [...jobs] };
 }
 
