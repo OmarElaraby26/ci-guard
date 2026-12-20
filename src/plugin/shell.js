@@ -280,12 +280,20 @@ function scanClose(text, start, open, close, caseAware) {
           if (j >= n) return -1;
           let e = text.indexOf('\n', j);
           if (e < 0) e = n;
-          const line = text.slice(j, e);
+          let line = text.slice(j, e);
           j = Math.min(e + 1, n);
+          // an unquoted body joins a line that ends in a backslash with the next one before the
+          // delimiter check, so `EO\` + `F` is `EOF`. A quoted body does not.
+          while (!h.quoted && /(^|[^\\])(\\\\)*\\$/.test(line) && j < n) {
+            e = text.indexOf('\n', j);
+            if (e < 0) e = n;
+            line = line.slice(0, -1) + text.slice(j, e);
+            j = Math.min(e + 1, n);
+          }
           const body = h.strip ? line.replace(/^\t+/, '') : line;
           if (body === h.word) break;
           // bash 5.2 also ends the here-doc at `EOF)` and runs the rest of the line. Unreadable.
-          if (h.word !== '' && body.startsWith(h.word)) return -1;
+          if (h.word !== '' && body.startsWith(h.word) && body.includes(')')) return -1;
         }
       }
       heredocs.length = 0;
@@ -296,11 +304,13 @@ function scanClose(text, start, open, close, caseAware) {
       if (strip) j++;
       while (text[j] === ' ' || text[j] === '\t') j++;
       let word = '';
+      let quoted = false;
       while (j < n && !/[\s;&|()<>]/.test(text[j])) {
         if (text[j] !== "'" && text[j] !== '"' && text[j] !== '\\') word += text[j];
+        else quoted = true;
         j++;
       }
-      heredocs.push({ word, strip });
+      heredocs.push({ word, strip, quoted });
       cmdStart = false;
     } else if (ch === '\\') {
       j += 2;

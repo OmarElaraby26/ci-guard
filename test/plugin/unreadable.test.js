@@ -146,6 +146,28 @@ test('a here-doc line that starts with the delimiter but is not exactly it is un
   }
 });
 
+test('an unquoted here-doc joins a backslash-newline before the delimiter check, a quoted one does not', async () => {
+  const tail = `\n${READY}\nEOF\n)`;
+  for (const c of [
+    `x=$(cat <<EOF\nbody\nEO\\\nF)${tail}`,
+    `x=$(cat <<EOF\nbody\nE\\\nO\\\nF)${tail}`,
+    `x=$(cat <<-EOF\n\tbody\n\tEO\\\nF)${tail}`,
+    `x=$(cat <<-EOF\n\tbody\n\tE\\\nOFx)${tail}`,
+    `bash -c 'x=$(cat <<EOF\nbody\nEO\\\nF)${tail}'`,
+    `cat <(cat <<EOF\nbody\nEO\\\nF)${tail}`,
+  ]) {
+    assert.equal(parse(c).unreadable, true, c);
+    assert.ok(isDeny(await bashGate(bash(c), deps())), c);
+  }
+  // control: a quoted delimiter joins nothing, so the body runs to the exact terminator
+  const q = `x=$(cat <<'EOF'\nbody\nEO\\\nF)${tail}`;
+  assert.equal(parse(q).unreadable, false, q);
+  // a line that starts with the delimiter but holds no `)` is plain text
+  for (const c of ['x=$(cat <<EOF\nEOFile is here\nEOF\n)', 'x=$(cat <<END\nEND of list\nEND\n)', 'x=$(cat <<EOF\nEO\\\nFile\nEOF\n)']) {
+    assert.equal(parse(c).unreadable, false, c);
+  }
+});
+
 test('escaped backticks nest, and an unterminated ANSI-C quote is unreadable', () => {
   const p = parse(`echo \`echo \\\`${READY}\\\`\``);
   assert.equal(p.unreadable, false);
