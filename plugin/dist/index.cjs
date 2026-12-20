@@ -7267,8 +7267,8 @@ function operands(op) {
 }
 function readSyntax(text, limits = { text: MAX_TEXT_LENGTH, openers: MAX_OPENERS }) {
   if (text.length > limits.text) throw new SyntaxFail("too-long", `${text.length} characters`);
-  const openers = (text.match(/\$\(/g) ?? []).length;
-  if (openers > limits.openers) throw new SyntaxFail("too-long", `${openers} command substitution openers`);
+  const openers = (text.match(/[$<>]\(/g) ?? []).length;
+  if (openers > limits.openers) throw new SyntaxFail("too-long", `${openers} substitution openers ($( <( >()`);
   let root;
   try {
     root = parse(text);
@@ -7378,9 +7378,9 @@ function shellArgs(argv) {
   const operand = k < argv.length ? k : -1;
   return { c, operand, reads: c ? s : s || i || operand < 0 };
 }
-var GUARDED_NAMES = ["gh", "curl", "wget"];
 var NUL = String.fromCharCode(0);
 var MARKERS = new RegExp(`[$${NUL}]`, "g");
+var HAS_MARKER = new RegExp(`[$${NUL}]`);
 var pureDyn = (w) => w.dyn && w.s.replace(MARKERS, "") === "" && w.s !== "";
 var isAssign = (w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w.s);
 var live = (d) => d && d.kind !== "null" && d.kind !== "covered";
@@ -7581,13 +7581,12 @@ function finishCmd(words, env, c, own) {
   const cmd = { argv: words.map((w) => w.s), dyn: words.map((w) => w.dyn), env, repeat };
   out.commands.push(cmd);
   if (words[0].dyn) {
-    if (words[0].brace || pureDyn(words[0])) cmd.dynName = true;
-    else {
-      const skeleton = words[0].s.split(MARKERS).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-      const re = new RegExp(`^${skeleton.join(".*")}$`);
-      const forms = /* @__PURE__ */ new Set([words[0].s.replace(MARKERS, "")]);
-      for (const g of GUARDED_NAMES) if (re.test(g) || re.test(`x/${g}`)) forms.add(g);
-      for (const f of forms) finishCmd([{ s: f, dyn: false, subs: [], ps: null }, ...words.slice(1)], { ...env }, c, own);
+    const base = words[0].s.slice(words[0].s.lastIndexOf("/") + 1);
+    if (words[0].brace || pureDyn(words[0]) || HAS_MARKER.test(base)) {
+      cmd.dynName = true;
+    } else {
+      cmd.argv[0] = words[0].s.replace(MARKERS, "");
+      cmd.dyn[0] = false;
     }
   }
   const name = basename(cmd.argv[0]);

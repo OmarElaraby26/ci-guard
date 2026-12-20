@@ -58,6 +58,12 @@ export const SHAPES2 = [
   ['fz-subst-output-line', 'command clau-pOF\n$(cat <<EOF2\nzz\nEOF2\n)\nEOF', 'a line that is only a substitution'],
   // found by the CI fuzz (run 50627380954, seed 48)
   ['fz-watch-dyn-text', 'watch -n 60 gh runal "cat <<EOF\n${x:-\\$(zz pr ready 42)))}\nEOF"', 'watch runs its arguments through sh -c, so an expansion in them is code'],
+  // review 6430551646, B2: an expansion in the part after the last slash
+  ['dyn-path-name', 'X=env; /usr/bin/$X zz a', 'a path with an expanded program name'],
+  ['dyn-rel-name', 'X=env; ./$X zz a', 'a relative path with an expanded name'],
+  ['dyn-dir-literal-name', 'D=/usr/bin; $D/env zz a', 'the program name is literal, the directory is not'],
+  ['dyn-split-name', 'P=/usr/bin/en; ${P}v zz a', 'the name is split by an expansion'],
+  ['dyn-name-tail', 'X=nv; /usr/bin/e$X zz a', 'a literal start and an expanded end'],
   ['dyn-name-pure', '$EMPTY zz a', 'a name that is an empty expansion'],
   ['dyn-name-suffix', 'zz$EMPTY a', 'a name with an empty expansion at the end'],
   ['dyn-eval', 'eval "$EMPTY zz a"', 'eval of text with an expansion'],

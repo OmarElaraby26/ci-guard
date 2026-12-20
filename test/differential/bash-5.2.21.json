@@ -593,6 +593,26 @@
    "ran": false,
    "syntaxOk": true
   },
+  "dyn-path-name": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "dyn-rel-name": {
+   "ran": false,
+   "syntaxOk": true
+  },
+  "dyn-dir-literal-name": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "dyn-split-name": {
+   "ran": true,
+   "syntaxOk": true
+  },
+  "dyn-name-tail": {
+   "ran": true,
+   "syntaxOk": true
+  },
   "dyn-name-pure": {
    "ran": true,
    "syntaxOk": true

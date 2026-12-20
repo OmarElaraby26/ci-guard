@@ -129,6 +129,15 @@ if (missing.length) {
   console.error(`required shell missing: ${missing.join(', ')}`);
   process.exit(2);
 }
+// --expect name=text: the version line of the shell must hold the text (a runner image changes)
+const wrong = all('--expect').filter((e) => {
+  const [n, ...v] = e.split('=');
+  return !shells.find((s) => s.name === n && s.ok && s.version.includes(v.join('=')));
+});
+if (wrong.length) {
+  console.error(`shell version mismatch: ${wrong.join(', ')}`);
+  process.exit(2);
+}
 const live = shells.filter((s) => s.ok);
 
 if (args.includes('--record')) {

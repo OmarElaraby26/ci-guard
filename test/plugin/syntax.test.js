@@ -125,6 +125,8 @@ test('the word of an ANSI-C name is decoded, so the gate sees the command (#28)'
 });
 
 test('condition 7: a text over the length cap or the substitution cap is denied with its own code', async () => {
+  for (const o of ['$(', '<(', '>(']) assert.throws(() => readSyntax(o.repeat(MAX_OPENERS + 1)), (e) => e.code === 'too-long', o);
+  assert.throws(() => readSyntax(`${'$('.repeat(200)}${'<('.repeat(200)}${'>('.repeat(200)}`), (e) => e.code === 'too-long');
   assert.throws(() => readSyntax('a'.repeat(MAX_TEXT_LENGTH + 1)), (e) => e.code === 'too-long');
   assert.throws(() => readSyntax('$('.repeat(MAX_OPENERS + 1)), (e) => e.code === 'too-long');
   assert.doesNotThrow(() => readSyntax(`echo ${'a'.repeat(MAX_TEXT_LENGTH - 10)}`));
@@ -174,10 +176,14 @@ test('a command name built only by expansions is denied, and a name with literal
   for (const c of ['$X zz a', '${y//)/z}>/dev/null zz a', '`echo zz a`', '$(echo zz a)', '"$X" zz', '{zz,b} a', 'env $X zz', 'sudo $(which zz) a']) {
     assert.ok((await run(c)).codes.includes('E-dynname'), c);
   }
-  // literal text next to an expansion: read with the expansion empty, and as a guarded name
-  assert.ok((await run('zz$X a')).cmds.includes('zz a'));
-  assert.ok((await run('z${X}z a')).cmds.includes('zz a'));
-  assert.deepEqual((await run(`g$X pr ready 42`)).actions, ['ready']);
+  // an expansion in the part after the last slash: the program is unknown, so the name is denied
+  for (const c of ['zz$X a', 'z${X}z a', 'g$X pr ready 42', '/usr/bin/$X zz a', './$X a', '${P}h a', '/usr/bin/g$X a', '$D/${X}h a', 'sudo /usr/bin/$X zz']) {
+    assert.ok((await run(c)).codes.includes('E-dynname'), c);
+  }
+  // the part after the last slash is literal: the program is known and is read with the expansions empty
+  assert.ok((await run('$D/zz a')).cmds.includes('/zz a'));
+  assert.deepEqual((await run(`$D/gh pr ready 42`)).actions, ['ready']);
+  assert.deepEqual((await run('$D/env zz a')).cmds.slice(-1), ['zz a']);
   assert.deepEqual((await run(`$HOME/bin/tool a`)).codes, []);
   assert.deepEqual((await run(`"$(npm bin)/eslint" .`)).codes, []);
   assert.ok(READY.startsWith('gh'));

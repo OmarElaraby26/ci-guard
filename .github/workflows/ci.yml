@@ -77,21 +77,24 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends dash busybox-static
-      - name: bash 5.3 from the GNU source (checksum and signature checked)
+      - name: bash 5.2.21 and 5.3.0 from the GNU source (checksum and signature checked)
         if: steps.scope.outputs.run == 'true'
         run: |
           cd "$RUNNER_TEMP" || exit 1
-          curl -sSfLO https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz
-          curl -sSfLO https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz.sig
           curl -sSfLO https://ftp.gnu.org/gnu/gnu-keyring.gpg
-          echo "0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba  bash-5.3.tar.gz" | sha256sum -c -
-          gpgv --keyring ./gnu-keyring.gpg bash-5.3.tar.gz.sig bash-5.3.tar.gz
-          tar -xzf bash-5.3.tar.gz
-          cd bash-5.3 || exit 1
-          ./configure --without-bash-malloc --prefix="$RUNNER_TEMP/bash53" > /dev/null
-          make -j"$(nproc)" > /dev/null
-          make install > /dev/null
-          "$RUNNER_TEMP/bash53/bin/bash" --version | head -1
+          build() {
+            version="$1"
+            sum="$2"
+            curl -sSfLO "https://ftp.gnu.org/gnu/bash/bash-$version.tar.gz"
+            curl -sSfLO "https://ftp.gnu.org/gnu/bash/bash-$version.tar.gz.sig"
+            echo "$sum  bash-$version.tar.gz" | sha256sum -c -
+            gpgv --keyring ./gnu-keyring.gpg "bash-$version.tar.gz.sig" "bash-$version.tar.gz"
+            tar -xzf "bash-$version.tar.gz"
+            (cd "bash-$version" && ./configure --without-bash-malloc --prefix="$RUNNER_TEMP/bash-$version" > /dev/null && make -j"$(nproc)" > /dev/null && make install > /dev/null)
+            "$RUNNER_TEMP/bash-$version/bin/bash" --version | head -1
+          }
+          build 5.2.21 c8e31bdc59b69aaffc5b36509905ba3e5cbb12747091d27b4b977f078560d5b8
+          build 5.3 0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba
       # The gate is deterministic: the committed shapes and corpus, plus fixed seeds. A new finding
       # of the random search must not fail an unrelated PR. A new finding becomes a shape.
       - name: differential fuzz, fixed seeds (deterministic gate)
@@ -100,8 +103,8 @@ jobs:
           fail=0
           for seed in 1 2 3 47 48; do
             node test/differential/harness.mjs \
-              --shell bash=bash --shell "bash53=$RUNNER_TEMP/bash53/bin/bash" --shell dash=dash --shell "busybox-ash=busybox ash" \
-              --require bash,bash53,dash,busybox-ash \
+              --shell "bash52=$RUNNER_TEMP/bash-5.2.21/bin/bash" --shell "bash53=$RUNNER_TEMP/bash-5.3/bin/bash" --shell dash=dash --shell "busybox-ash=busybox ash" \
+              --require bash52,bash53,dash,busybox-ash --expect bash52=5.2.21 --expect bash53=5.3.0 \
               --mutations 4000 --seed "$seed" || fail=1
           done
           exit "$fail"
@@ -114,8 +117,8 @@ jobs:
           echo "seed=$seed" >> "$GITHUB_OUTPUT"
           set -o pipefail
           node test/differential/harness.mjs \
-            --shell bash=bash --shell "bash53=$RUNNER_TEMP/bash53/bin/bash" --shell dash=dash --shell "busybox-ash=busybox ash" \
-            --require bash,bash53,dash,busybox-ash \
+            --shell "bash52=$RUNNER_TEMP/bash-5.2.21/bin/bash" --shell "bash53=$RUNNER_TEMP/bash-5.3/bin/bash" --shell dash=dash --shell "busybox-ash=busybox ash" \
+            --require bash52,bash53,dash,busybox-ash --expect bash52=5.2.21 --expect bash53=5.3.0 \
             --mutations 20000 --seed "$seed" 2>&1 | tee "$RUNNER_TEMP/fuzz.log"
       - name: open an issue for the weekly finding
         if: failure() && github.event_name == 'schedule' && steps.weekly.outcome == 'failure'
@@ -129,7 +132,7 @@ jobs:
             echo "Add each shape to \`test/differential/shapes-b.js\`, fix the root cause in \`src/plugin/syntax.js\` or \`src/plugin/shell.js\`, and re-record the shapes. See AgDR-0005."
             echo
             echo '```text'
-            grep -E '^(HIDDEN|inputs|bash|bash53|dash|busybox-ash):' "$RUNNER_TEMP/fuzz.log" | head -60
+            grep -E '^(HIDDEN|inputs|bash52|bash53|dash|busybox-ash):' "$RUNNER_TEMP/fuzz.log" | head -60
             echo '```'
           } > "$RUNNER_TEMP/issue.md"
           gh issue create --repo "$GITHUB_REPOSITORY" --title "Differential fuzz finding, week $SEED" --body-file "$RUNNER_TEMP/issue.md"

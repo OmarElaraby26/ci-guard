@@ -190,7 +190,7 @@ The build grows `plugin/dist/index.cjs` from 71,648 to about 302,000 bytes, plus
 
 - Claude Code documents a 600 second default timeout for a command hook. "On `PreToolUse`, a timed-out `command` ... hook doesn't block the tool call." The field `"onFailure": "block"` makes a failure or a timeout block the call (needs Claude Code 2.1.295 or later). Source: [hooks reference](https://code.claude.com/docs/en/hooks).
 - Decision: the Bash gate entry in `plugin/hooks/hooks.json` sets `"timeout": 10` and `"onFailure": "block"`.
-- The parser is synchronous and cannot be interrupted, so a deadline alone is not enough. The caps bound the parse. A text over 65,536 characters or with more than 512 `$(` openers is denied before parsing, with `E-toolong`. A distinct reason says "shorten it", where `E-unreadable` says "fix the syntax".
+- The parser is synchronous and cannot be interrupted, so a deadline alone is not enough. The caps bound the parse. A text over 65,536 characters or with more than 512 openers of `$(`, `<(` and `>(` together is denied before parsing, with `E-toolong`. A distinct reason says "shorten it", where `E-unreadable` says "fix the syntax".
 - The walk has its own 2 second deadline and denies at the deadline.
 - The caps come from measurement. Unclosed `$(` runs cost 5 ms at 128 openers, 13 ms at 512 and 27 ms at 1,024 (super-linear, upstream issue 36). Long texts cost about 135 ms at 128 KiB for 60,000 commands, so the text cap is 64 KiB. A backtick run costs under 25 ms at 64 KiB, so backticks are not counted. The longest everyday command in the test list is 90 characters.
 - Residual: Claude Code older than 2.1.295 ignores `onFailure`. The caps keep the hook far under 10 seconds anyway.
@@ -225,7 +225,7 @@ The build grows `plugin/dist/index.cjs` from 71,648 to about 302,000 bytes, plus
 
 - Bash 5.3.0 came from `https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz`. The SHA-256 is `0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba`. The mirror `ftpmirror.gnu.org` gave the same hash. `gpgv` with the GNU keyring reported a good signature from Chet Ramey (key `7C0135FB088AAF6C66C650B9BB5869F064EA74AB`). Nothing was installed on the host: the build ran in a scratch directory.
 - The earlier first runs of the harness found 25 apparent hidden commands. All were texts where the gate denies through `E-stdin` (a loop that runs `eval "$l"` on text from `read`), which the first version of the harness did not count. The harness now counts a stdin rule denial as a denial, as the gate does.
-- CI: the job `differential` in `.github/workflows/ci.yml` installs dash and busybox with apt on the GitHub-hosted runner, builds bash 5.3 from the GNU source after the checksum and signature check, and runs 20,000 mutations. It runs for a change to `shell.js`, `syntax.js`, `package-lock.json` or `test/differential/`, on pushes to main, weekly, and on demand. It has not run on a GitHub runner yet. The first run on PR #32 is the proof.
+- CI: the job `differential` in `.github/workflows/ci.yml` installs dash and busybox with apt on the GitHub-hosted runner, builds bash 5.2.21 and bash 5.3.0 from the GNU source (each after the pinned SHA-256 check and the GNU signature check), and passes each as its own required shell (`--require`, and `--expect` for the version line). The runner's own bash (5.3.9) is not used. It runs for a change to `shell.js`, `syntax.js`, `package-lock.json` or `test/differential/`, on pushes to main, weekly, and on demand. It has not run on a GitHub runner yet. The first run on PR #32 is the proof.
 - Known residuals: none matched. The file `test/differential/residuals.json` is absent. A residual would be listed there with its reason.
 
 ### Shell assumption
@@ -291,6 +291,15 @@ The CI design had a flaw. The gate used `--seed $GITHUB_RUN_NUMBER`, so each run
 A finding of the weekly run is handled like the two findings above: add the shape to `shapes-b.js`, fix the root cause, re-record, and the fixed seeds then hold it forever. Seeds 47 and 48 are fixed seeds because they found real cases. The mutation stream depends on the shape list, so adding a shape changes the stream of every seed. The new shape itself is always in the gate.
 
 Local fuzz before this push: seeds 1, 2, 3, 47 and 48 with 4,000 mutations each, in all four shells (results in the PR).
+
+## Addendum 3: review 6430551646
+
+Rex reviewed PR #32 at bc12572 and found no regression against the base. Four blockers:
+
+- B1, the PR title and body described the AgDR-only phase. Both are rewritten.
+- B2, `/usr/bin/$X` (a literal directory and an expanded program name) was not caught. All four shells ran it with `X=env`. The rule is now: when the part of the command name after the last `/` holds an expansion, the name is denied with `E-dynname`, because the program can be a guarded command or a wrapper. When that part is literal (`$HOME/bin/tool`, `$D/gh`), the program is known and the name is read with the expansions empty, so the wrapper list and the rules see it. This replaces the rule of Addendum 1 that read `zz$X` as `zz`. `zz$X a` is now denied too. The shapes `dyn-path-name`, `dyn-rel-name`, `dyn-dir-literal-name`, `dyn-split-name` and `dyn-name-tail` are in `shapes-b.js`.
+- B3, the CI runner's `bash` is 5.3.9, so bash 5.2 was not tested there. The job now builds bash 5.2.21 and 5.3.0 from the GNU source, each with its pinned SHA-256 (`c8e31bdc59b69aaffc5b36509905ba3e5cbb12747091d27b4b977f078560d5b8` and `0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba`) and the GNU signature check. Both are separate required shells. The harness fails when a shell version line does not hold the expected text.
+- B4, the opener cap counted only `$(`, so a long run of unclosed `<(` took about 1.4 s. The cap now counts `$(`, `<(` and `>(` together (512). The parser cost for each of these three, and for the mix, is 11 to 33 ms at the cap (median of 7 runs). Backtick runs and `${` runs are not quadratic: a 64 KiB text of backticks parses in 45 ms. The worst case measured in the parser at the caps is 107 ms. Through the whole hook the p95 at the cap is 239 ms. Both are under the 500 ms budget.
 
 ## Consequences (as built)
 

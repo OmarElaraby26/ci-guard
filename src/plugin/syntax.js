@@ -4,7 +4,7 @@
  * these types. Replacing the parser changes this file and no other.
  *
  * Fail closed (AgDR-0005, conditions 1 and 7). `readSyntax` throws a `SyntaxFail` when:
- *   - the text is longer than MAX_TEXT_LENGTH or holds more than MAX_OPENERS `$(` openers,
+ *   - the text is longer than MAX_TEXT_LENGTH or holds more than MAX_OPENERS `$(`, `<(` or `>(` openers,
  *   - any script of the tree, including every nested substitution, reports a parse error,
  *   - the tree holds a node type, word part or field that this module does not handle.
  * The caller treats each failure as an unreadable command.
@@ -456,8 +456,8 @@ function operands(op) {
 /** Parse `text` into own node types. Throws SyntaxFail. */
 export function readSyntax(text, limits = { text: MAX_TEXT_LENGTH, openers: MAX_OPENERS }) {
   if (text.length > limits.text) throw new SyntaxFail('too-long', `${text.length} characters`);
-  const openers = (text.match(/\$\(/g) ?? []).length;
-  if (openers > limits.openers) throw new SyntaxFail('too-long', `${openers} command substitution openers`);
+  const openers = (text.match(/[$<>]\(/g) ?? []).length;
+  if (openers > limits.openers) throw new SyntaxFail('too-long', `${openers} substitution openers ($( <( >()`);
   let root;
   try {
     root = unbashParse(text);

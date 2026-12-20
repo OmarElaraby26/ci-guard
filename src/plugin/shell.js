@@ -147,11 +147,10 @@ function shellArgs(argv) {
   return { c, operand, reads: c ? s : s || i || operand < 0 };
 }
 
-// The names that the rules guard. A command name that can spell one is read as that name.
-const GUARDED_NAMES = ['gh', 'curl', 'wget'];
 // A word that holds only expansions: its text is unknown, so it can be any command line.
 const NUL = String.fromCharCode(0);
 const MARKERS = new RegExp(`[$${NUL}]`, 'g'); // the characters that stand for an expansion in a word
+const HAS_MARKER = new RegExp(`[$${NUL}]`);
 const pureDyn = (w) => w.dyn && w.s.replace(MARKERS, '') === '' && w.s !== '';
 const isAssign = (w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w.s);
 const live = (d) => d && d.kind !== 'null' && d.kind !== 'covered';
@@ -382,17 +381,18 @@ function finishCmd(words, env, c, own) {
   const cmd = { argv: words.map((w) => w.s), dyn: words.map((w) => w.dyn), env, repeat };
   out.commands.push(cmd);
   // A command name built by an expansion can be empty (the next word is then the command), can
-  // hold a whole command line, or can be a guarded name. A name that is only expansions is denied
-  // (`E-dynname`). A name with literal text is read as that text with the expansions empty, and
-  // as each guarded name that it can spell, so the rules see both.
+  // hold a whole command line, or can spell a guarded name or a wrapper (`/usr/bin/$X`, `${P}h`,
+  // `./$X`). When the part after the last `/` holds an expansion, the program is unknown: the name
+  // is denied (`E-dynname`). When that part is literal text (`$HOME/bin/tool`, `$D/gh`), the
+  // program is known, and the name is read with the expansions empty, so the rules and the
+  // wrapper list see it.
   if (words[0].dyn) {
-    if (words[0].brace || pureDyn(words[0])) cmd.dynName = true;
-    else {
-      const skeleton = words[0].s.split(MARKERS).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-      const re = new RegExp(`^${skeleton.join('.*')}$`);
-      const forms = new Set([words[0].s.replace(MARKERS, '')]);
-      for (const g of GUARDED_NAMES) if (re.test(g) || re.test(`x/${g}`)) forms.add(g);
-      for (const f of forms) finishCmd([{ s: f, dyn: false, subs: [], ps: null }, ...words.slice(1)], { ...env }, c, own);
+    const base = words[0].s.slice(words[0].s.lastIndexOf('/') + 1);
+    if (words[0].brace || pureDyn(words[0]) || HAS_MARKER.test(base)) {
+      cmd.dynName = true;
+    } else {
+      cmd.argv[0] = words[0].s.replace(MARKERS, '');
+      cmd.dyn[0] = false;
     }
   }
   const name = basename(cmd.argv[0]);
