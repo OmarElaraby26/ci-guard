@@ -206,26 +206,49 @@ function shellArgs(argv) {
   return { c, operand, reads: c ? s : s || i || operand < 0 };
 }
 
-// Run the substitutions `$(...)` and backticks of an unquoted here-doc body.
-function scanSubstitutions(body, onInner) {
+// The backtick substitution that starts at `i`: { end, inner } or null when it has no closing
+// backtick. Inside a backtick text a backslash before a backtick, a backslash or `$` is removed,
+// so a nested substitution (an escaped backtick pair) is found.
+function readBacktick(text, i) {
+  let inner = '';
+  for (let j = i + 1; j < text.length; j++) {
+    const ch = text[j];
+    if (ch === '`') return { end: j, inner };
+    if (ch === '\\' && '`\\$'.includes(text[j + 1] ?? '')) inner += text[++j];
+    else inner += ch;
+  }
+  return null;
+}
+
+// Run the substitutions `$(...)` and backticks of an unquoted here-doc body, an arithmetic
+// body or a `${...}` body. `onBad` runs when one of them has no closer the scan can find.
+function scanSubstitutions(body, onInner, onBad) {
   for (let i = 0; i < body.length; i++) {
     if (body[i] === '\\') i++;
     else if (body[i] === '`') {
-      const e = body.indexOf('`', i + 1);
-      if (e < 0) return;
-      onInner(body.slice(i + 1, e));
+      const b = readBacktick(body, i);
+      if (!b) return onBad();
+      onInner(b.inner);
+      i = b.end;
+    } else if (body[i] === '$' && body[i + 1] === '(') {
+      const e = scanClose(body, i + 2, '(', ')', true);
+      if (e < 0) return onBad();
+      onInner(body.slice(i + 2, e));
       i = e;
-    } else if (body[i] === '$' && body[i + 1] === '(' && body[i + 2] !== '(') {
-      let d = 1;
-      let j = i + 2;
-      for (; j < body.length && d; j++) {
-        if (body[j] === '(') d++;
-        else if (body[j] === ')') d--;
-      }
-      onInner(body.slice(i + 2, j - 1));
-      i = j - 1;
     }
   }
+}
+
+// `$((...))` is arithmetic only when the body has balanced parens, so `$((cmd); cmd2)` and
+// `$((a) | (b))` are command substitutions that hold a subshell.
+function isArithmetic(inner) {
+  if (inner[inner.length - 1] !== ')') return false;
+  let d = 0;
+  for (const ch of inner.slice(1, -1)) {
+    if (ch === '(') d++;
+    else if (ch === ')' && --d < 0) return false;
+  }
+  return d === 0;
 }
 
 // Index of the closer that matches an opener just before `start`, or -1. For `(` it skips
@@ -246,17 +269,45 @@ function scanClose(text, start, open, close, caseAware) {
   // where only `esac` is a keyword. 2 is later in the list, where no word is a keyword.
   let pat = 0;
   let awaitIn = false;
+  const heredocs = []; // delimiters read on this line, whose bodies start on the next line
   while (j < n) {
     const ch = text[j];
-    if (ch === '\\') {
+    if (aware && ch === '\n' && heredocs.length) {
+      // the body of a here-doc holds no command, so its quotes and parens count for nothing
+      j++;
+      for (const h of heredocs) {
+        for (;;) {
+          if (j >= n) return -1;
+          let e = text.indexOf('\n', j);
+          if (e < 0) e = n;
+          const line = text.slice(j, e);
+          j = Math.min(e + 1, n);
+          if ((h.strip ? line.replace(/^\t+/, '') : line) === h.word) break;
+        }
+      }
+      heredocs.length = 0;
+      cmdStart = true;
+    } else if (aware && ch === '<' && text[j + 1] === '<' && text[j + 2] !== '<' && text[j - 1] !== '<') {
+      j += 2;
+      const strip = text[j] === '-';
+      if (strip) j++;
+      while (text[j] === ' ' || text[j] === '\t') j++;
+      let word = '';
+      while (j < n && !/[\s;&|()<>]/.test(text[j])) {
+        if (text[j] !== "'" && text[j] !== '"' && text[j] !== '\\') word += text[j];
+        j++;
+      }
+      heredocs.push({ word, strip });
+      cmdStart = false;
+    } else if (ch === '\\') {
       j += 2;
       cmdStart = false;
-    } else if (ch === "'" && open === '(') {
+    } else if (ch === "'" && (open === '(' || open === '{')) {
       j = text.indexOf("'", j + 1);
       if (j < 0) return -1;
       j++;
       cmdStart = false;
-    } else if (ch === '"' && open === '(') {
+    } else if (ch === '"' && (open === '(' || open === '{')) {
       j++;
       while (j < n && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
       j++;
@@ -353,11 +404,12 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
     if (!heredocs.length) flush(st);
     return produced;
   };
-  // index of the closer that matches the opener just before `start`. The scan follows `case`
-  // patterns. If it finds no closer, it falls back to the first matching `)`.
-  const matching = (start, open, close) => {
-    const r = scanClose(text, start, open, close, true);
-    return r < 0 && open === '(' ? scanClose(text, start, open, close, false) : r;
+  // index of the closer that matches the opener just before `start`, or -1. The scan follows
+  // `case` patterns. When it finds no closer, the text is unreadable: a fallback to the first
+  // matching `)` can close at the wrong place and hide a command (#27).
+  const matching = (start, open, close) => scanClose(text, start, open, close, true);
+  const bad = () => {
+    out.unreadable = true;
   };
   const sub = (inner) => {
     parse(inner, depth + 1, out, inRepeat || pendingRepeat(st, words), ctxDesc(st, pendingStdin ?? pipeDesc));
@@ -386,7 +438,7 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
           }
           h.desc.body = lines.length ? `${lines.join('\n')}\n` : '';
           // an unquoted body is expanded, so a substitution in it runs
-          if (!h.desc.quoted) scanSubstitutions(h.desc.body, (inner) => sub(inner));
+          if (!h.desc.quoted) scanSubstitutions(h.desc.body, (inner) => sub(inner), bad);
         }
         heredocs = [];
         flush(st);
@@ -443,15 +495,15 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
             i = e + 1;
           }
         } else if (d === '`') {
-          const e = text.indexOf('`', i + 1);
-          if (e < 0) {
+          const b = readBacktick(text, i);
+          if (!b) {
             out.unreadable = true;
             i = n;
           } else {
-            sub(text.slice(i + 1, e));
+            sub(b.inner);
             w.dyn = true;
             w.s += '\u0000';
-            i = e + 1;
+            i = b.end + 1;
           }
         } else if (d === '$' && /[A-Za-z_{@*#?!0-9]/.test(text[i + 1] ?? '')) {
           w.dyn = true;
@@ -462,6 +514,7 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
           i++;
         }
       }
+      if (i >= n) out.unreadable = true; // no closing quote
       i++;
       continue;
     }
@@ -475,7 +528,9 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
           out.unreadable = true;
           i = n;
         } else {
-          if (!arith) sub(text.slice(i + 2, e));
+          const inner = text.slice(i + 2, e);
+          if (!arith || !isArithmetic(inner) || /[A-Za-z0-9_]\s+[A-Za-z_]/.test(inner)) sub(inner);
+          if (arith) scanSubstitutions(inner, sub, bad);
           w.dyn = true;
           w.s += '\u0000';
           i = e + 1;
@@ -484,12 +539,16 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
         const e = matching(i + 2, '{', '}');
         w.dyn = true;
         w.s += '\u0000';
+        if (e < 0) bad();
+        else scanSubstitutions(text.slice(i + 2, e), sub, bad);
         i = e < 0 ? n : e + 1;
       } else if (nx === "'" ) {
         // $'...' ANSI-C quoting: take the body literally
-        const e = text.indexOf("'", i + 2);
-        w.s += text.slice(i + 2, e < 0 ? n : e);
-        i = e < 0 ? n : e + 1;
+        let e = i + 2;
+        while (e < n && text[e] !== "'") e += text[e] === '\\' ? 2 : 1;
+        if (e >= n) bad();
+        w.s += text.slice(i + 2, Math.min(e, n));
+        i = Math.min(e + 1, n);
       } else {
         w.dyn = true;
         w.s += '$';
@@ -499,15 +558,15 @@ export function parse(text, depth = 0, out = { commands: [], unreadable: false }
     }
     if (c === '`') {
       const w = startWord();
-      const e = text.indexOf('`', i + 1);
-      if (e < 0) {
+      const b = readBacktick(text, i);
+      if (!b) {
         out.unreadable = true;
         i = n;
       } else {
-        sub(text.slice(i + 1, e));
+        sub(b.inner);
         w.dyn = true;
         w.s += '\u0000';
-        i = e + 1;
+        i = b.end + 1;
       }
       continue;
     }

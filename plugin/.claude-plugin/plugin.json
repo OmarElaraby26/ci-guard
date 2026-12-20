@@ -1,6 +1,6 @@
 {
   "name": "ci-guard",
-  "version": "0.2.0-slice1",
+  "version": "0.2.1",
   "description": "Claude Code guard for CI usage: draft-only pull requests, and a typed approval before marking ready or re-running",
   "license": "MIT",
   "repository": "https://github.com/OmarElaraby26/ci-guard"
