@@ -239,7 +239,9 @@ function scanClose(text, start, open, close, caseAware) {
           if (e < 0) e = n;
           const line = text.slice(j, e);
           j = Math.min(e + 1, n);
-          if ((h.strip ? line.replace(/^\t+/, "") : line) === h.word) break;
+          const body = h.strip ? line.replace(/^\t+/, "") : line;
+          if (body === h.word) break;
+          if (h.word !== "" && body.startsWith(h.word)) return -1;
         }
       }
       heredocs.length = 0;

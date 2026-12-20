@@ -125,6 +125,27 @@ test('a here-doc inside $(...) does not end the substitution at a quote or paren
   assert.equal(parse('x=$(cat <<EOF\nno terminator )').unreadable, true);
 });
 
+test('a here-doc line that starts with the delimiter but is not exactly it is unreadable', async () => {
+  for (const c of [
+    `x=$(cat <<EOF\nbody\nEOF)\n${READY}\nEOF\n)`,
+    `x=$(cat <<EOF\nbody\nEOF )\n${READY}\nEOF\n)`,
+    `x=$(cat <<EOF\nbody\nEOFx)\n${READY}\nEOF\n)`,
+    `x=$(cat <<-EOF\nbody\n\tEOF)\n${READY}\nEOF\n)`,
+    `x=$(cat <<-EOF\nbody\n\tEOFx)\n${READY}\nEOF\n)`,
+    `x=$(cat <<'EOF'\nbody\nEOF)\n${READY}\nEOF\n)`,
+    `x=$(cat <<"EOF"\nbody\nEOF )\n${READY}\nEOF\n)`,
+    `bash -c 'x=$(cat <<EOF\nbody\nEOF)\n${READY}\nEOF\n)'`,
+    `eval 'x=$(cat <<EOF\nbody\nEOF)\n${READY}\nEOF\n)'`,
+  ]) {
+    assert.equal(parse(c).unreadable, true, c);
+    assert.ok(isDeny(await bashGate(bash(c), deps())), c);
+  }
+  // the exact terminator, then the closing paren on the next line, stays readable
+  for (const c of [`x=$(cat <<EOF\nbody\nEOF\n)\n${READY}\nEOF\n)`, `x=$(cat <<-EOF\n\tbody\n\tEOF\n)`, `x=$(cat <<'EOF'\nEOFx is text\nEOF\n)`.replace('EOFx is text', 'text EOF')]) {
+    assert.equal(parse(c).unreadable, false, c);
+  }
+});
+
 test('escaped backticks nest, and an unterminated ANSI-C quote is unreadable', () => {
   const p = parse(`echo \`echo \\\`${READY}\\\`\``);
   assert.equal(p.unreadable, false);
