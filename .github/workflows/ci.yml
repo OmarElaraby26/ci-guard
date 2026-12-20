@@ -90,7 +90,7 @@ jobs:
             echo "$sum  bash-$version.tar.gz" | sha256sum -c -
             gpgv --keyring ./gnu-keyring.gpg "bash-$version.tar.gz.sig" "bash-$version.tar.gz"
             tar -xzf "bash-$version.tar.gz"
-            (cd "bash-$version" && ./configure --without-bash-malloc --prefix="$RUNNER_TEMP/bash-$version" > /dev/null && make -j"$(nproc)" > /dev/null && make install > /dev/null)
+            (cd "bash-$version" && CFLAGS="-O2 -std=gnu17" ./configure --without-bash-malloc --prefix="$RUNNER_TEMP/bash-$version" > /dev/null && make -j"$(nproc)" > /dev/null && make install > /dev/null)
             "$RUNNER_TEMP/bash-$version/bin/bash" --version | head -1
           }
           build 5.2.21 c8e31bdc59b69aaffc5b36509905ba3e5cbb12747091d27b4b977f078560d5b8
