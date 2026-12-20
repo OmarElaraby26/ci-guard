@@ -98,6 +98,7 @@ The file is `.github/ci-guard.json`. It is validated against [schema/ci-guard.sc
 | `classes` | yes | Change classes: `name`, `globs`, `jobs`, optional `not_globs` and `additive`. |
 | `default_class` | yes | `name` and `jobs` for paths no class matches. Unlisted paths run the full set. |
 | `tiers` | yes | `fast` and `heavy` job lists. Drafts run the fast tier. |
+| `draft_only` | no | Job ids that run on draft pull requests only. A ready pull request, `push`, `workflow_dispatch` and `schedule` skip them. Each must be in `jobs`. Example: `"draft_only": ["build"]` when a heavier job covers the build on full runs. |
 | `max_timeout_minutes` | no | Highest allowed `timeout-minutes` on any job. Default 60. |
 | `require_sha_pins` | no | Require a full SHA on every remote `uses:`. Default true. |
 | `protected_files` | yes | Globs for the config file, workflows and local actions. |

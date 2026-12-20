@@ -14,6 +14,12 @@ test('the valid fixture passes', () => {
   assert.deepEqual(run(fixture('p1/valid.yml')), []);
 });
 
+test('a config with draft_only still passes the policy test', () => {
+  const cfg = config();
+  cfg.draft_only = ['test'];
+  assert.deepEqual(run(fixture('p1/valid.yml'), cfg), []);
+});
+
 // One weakened fixture per rule. Each must report exactly that rule.
 for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
   test(`P1 rule ${n}: weakened fixture reports exactly rule ${n}`, () => {
