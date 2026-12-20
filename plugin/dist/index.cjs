@@ -6870,7 +6870,7 @@ var Parser = class {
 
 // src/plugin/syntax.js
 var MAX_TEXT_LENGTH = 65536;
-var MAX_OPENERS = 512;
+var MAX_OPENERS = 256;
 var SyntaxFail = class extends Error {
   constructor(code, detail) {
     super(`${code}: ${detail}`);
@@ -7267,7 +7267,7 @@ function operands(op) {
 }
 function readSyntax(text, limits = { text: MAX_TEXT_LENGTH, openers: MAX_OPENERS }) {
   if (text.length > limits.text) throw new SyntaxFail("too-long", `${text.length} characters`);
-  const openers = (text.match(/[$<>]\(/g) ?? []).length;
+  const openers = (text.match(/[$<>]\(|(?<!<)<<(?!<)/g) ?? []).length;
   if (openers > limits.openers) throw new SyntaxFail("too-long", `${openers} substitution openers ($( <( >()`);
   let root;
   try {

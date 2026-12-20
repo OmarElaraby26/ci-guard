@@ -181,7 +181,7 @@ Measured on 2026-12-20, 100 interleaved runs per case, after the machine load fe
 |------|-----------------------|-------|
 | Typical `git add ... && git commit ... && git push` | p50 75 ms, p95 115 ms | p50 89 ms, p95 131 ms |
 | Commit with a here-doc substitution | p50 83 ms, p95 201 ms | p50 97 ms, p95 202 ms |
-| 512 `$(x ` openers (the opener cap) | p50 77 ms, p95 100 ms | p50 158 ms, p95 239 ms |
+| The worst family at the opener cap (256 `$(<<` openers, see addendum 4) | not measured | p50 207 ms, p95 310 ms |
 | 60,000 characters, 30,000 commands (near the text cap) | not measured | p50 270 ms, p95 379 ms |
 
 The build grows `plugin/dist/index.cjs` from 71,648 to about 302,000 bytes, plus 971 bytes of `licenses.txt`. This is about 231 KB. All targets hold.
@@ -190,7 +190,7 @@ The build grows `plugin/dist/index.cjs` from 71,648 to about 302,000 bytes, plus
 
 - Claude Code documents a 600 second default timeout for a command hook. "On `PreToolUse`, a timed-out `command` ... hook doesn't block the tool call." The field `"onFailure": "block"` makes a failure or a timeout block the call (needs Claude Code 2.1.295 or later). Source: [hooks reference](https://code.claude.com/docs/en/hooks).
 - Decision: the Bash gate entry in `plugin/hooks/hooks.json` sets `"timeout": 10` and `"onFailure": "block"`.
-- The parser is synchronous and cannot be interrupted, so a deadline alone is not enough. The caps bound the parse. A text over 65,536 characters or with more than 512 openers of `$(`, `<(` and `>(` together is denied before parsing, with `E-toolong`. A distinct reason says "shorten it", where `E-unreadable` says "fix the syntax".
+- The parser is synchronous and cannot be interrupted, so a deadline alone is not enough. The caps bound the parse. A text over 65,536 characters or with more than 256 openers of `$(`, `<(`, `>(` and `<<` (a here-doc, not `<<<`) together is denied before parsing, with `E-toolong`. A distinct reason says "shorten it", where `E-unreadable` says "fix the syntax".
 - The walk has its own 2 second deadline and denies at the deadline.
 - The caps come from measurement. Unclosed `$(` runs cost 5 ms at 128 openers, 13 ms at 512 and 27 ms at 1,024 (super-linear, upstream issue 36). Long texts cost about 135 ms at 128 KiB for 60,000 commands, so the text cap is 64 KiB. A backtick run costs under 25 ms at 64 KiB, so backticks are not counted. The longest everyday command in the test list is 90 characters.
 - Residual: Claude Code older than 2.1.295 ignores `onFailure`. The caps keep the hook far under 10 seconds anyway.
@@ -299,7 +299,18 @@ Rex reviewed PR #32 at bc12572 and found no regression against the base. Four bl
 - B1, the PR title and body described the AgDR-only phase. Both are rewritten.
 - B2, `/usr/bin/$X` (a literal directory and an expanded program name) was not caught. All four shells ran it with `X=env`. The rule is now: when the part of the command name after the last `/` holds an expansion, the name is denied with `E-dynname`, because the program can be a guarded command or a wrapper. When that part is literal (`$HOME/bin/tool`, `$D/gh`), the program is known and the name is read with the expansions empty, so the wrapper list and the rules see it. This replaces the rule of Addendum 1 that read `zz$X` as `zz`. `zz$X a` is now denied too. The shapes `dyn-path-name`, `dyn-rel-name`, `dyn-dir-literal-name`, `dyn-split-name` and `dyn-name-tail` are in `shapes-b.js`.
 - B3, the CI runner's `bash` is 5.3.9, so bash 5.2 was not tested there. The job now builds bash 5.2.21 and 5.3.0 from the GNU source, each with its pinned SHA-256 (`c8e31bdc59b69aaffc5b36509905ba3e5cbb12747091d27b4b977f078560d5b8` and `0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba`) and the GNU signature check. Both are separate required shells. The harness fails when a shell version line does not hold the expected text.
-- B4, the opener cap counted only `$(`, so a long run of unclosed `<(` took about 1.4 s. The cap now counts `$(`, `<(` and `>(` together (512). The parser cost for each of these three, and for the mix, is 11 to 33 ms at the cap (median of 7 runs). Backtick runs and `${` runs are not quadratic: a 64 KiB text of backticks parses in 45 ms. The worst case measured in the parser at the caps is 107 ms. Through the whole hook the p95 at the cap is 239 ms. Both are under the 500 ms budget.
+- B4 (the cap and the figures are superseded by addendum 4), the opener cap counted only `$(`, so a long run of unclosed `<(` took about 1.4 s. The cap now counts `$(`, `<(` and `>(` together (512). The parser cost for each of these three, and for the mix, is 11 to 33 ms at the cap (median of 7 runs). Backtick runs and `${` runs are not quadratic: a 64 KiB text of backticks parses in 45 ms. The worst case measured in the parser at the caps is 107 ms. Through the whole hook the p95 at the cap is 239 ms. Both are under the 500 ms budget.
+
+## Addendum 4: review 6431080650 (B5)
+
+Rex found that unclosed here-doc openers `<<` were not in the opener cap and that parse time is quadratic in them: 811 ms median and 882 ms maximum at the 64 KiB text cap, against the 500 ms budget. The 107 ms figure of addendum 3 measured only some opener families.
+
+- The cap now counts `$(`, `<(`, `>(` and `<<` (not `<<<`) together. The regex is `/[$<>]\(|(?<!<)<<(?!<)/g`.
+- A new measurement showed that `$(<<` repeated is cubic: 128 openers cost 44 ms, 256 cost 89 ms, 512 cost 530 ms and 1,024 cost 3.9 s. So the cap of 512 would have broken the budget. The cap is now 256. The ordinary families are far cheaper: 256 `$(`, `<(` or `>(` cost 8 to 20 ms.
+- Every family was measured at its cap (median and maximum of 7 runs in the parser): `$(`, `<(`, `>(`, `<<`, `cat <<E`, mixes, `echo $(x `, `echo <(x `, `"$(`, `${`, `$((`, `$[`, `[[`, nested `case`, `if`, `(`, `{`, `a;`, `a|b`, redirects, and 64 KiB of backticks. The worst case is **176 ms** (256 `$(<<` openers, maximum of 7 runs). The next worst are 145 ms (30,000 `a;` commands) and 119 ms (64 KiB of backticks).
+- Through the whole hook (`run.sh bash-gate`, 30 runs): 256 `$(<<` openers p50 207 ms, p95 310 ms, maximum 367 ms. 30,000 commands p50 248 ms, p95 310 ms. 64 KiB of `<` p50 108 ms, p95 146 ms. The machine is shared, so single maxima vary. All p95 values are under the 500 ms budget.
+- Tests: `test/plugin/syntax.test.js` checks that `<<` and `$(<<` runs over the cap are denied with `E-toolong`, and that here-strings (`<<<`) do not count.
+- The first CI run for this fix is the proof for the four shells. Local fuzz on the fixed seeds 1, 2, 3, 47 and 48: 0 hidden commands in bash 5.2.21, bash 5.3.0, dash and busybox `ash`.
 
 ## Consequences (as built)
 

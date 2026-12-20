@@ -125,6 +125,11 @@ test('the word of an ANSI-C name is decoded, so the gate sees the command (#28)'
 });
 
 test('condition 7: a text over the length cap or the substitution cap is denied with its own code', async () => {
+  // here-doc openers count, here-strings do not (review 6431080650)
+  assert.throws(() => readSyntax(' <<'.repeat(MAX_OPENERS + 1)), (e) => e.code === 'too-long');
+  assert.throws(() => readSyntax('cat <<E '.repeat(MAX_OPENERS + 1)), (e) => e.code === 'too-long');
+  assert.throws(() => readSyntax('$(<<'.repeat(MAX_OPENERS)), (e) => e.code === 'too-long');
+  assert.doesNotThrow(() => readSyntax('cat <<<x\n'.repeat(MAX_OPENERS + 50)));
   for (const o of ['$(', '<(', '>(']) assert.throws(() => readSyntax(o.repeat(MAX_OPENERS + 1)), (e) => e.code === 'too-long', o);
   assert.throws(() => readSyntax(`${'$('.repeat(200)}${'<('.repeat(200)}${'>('.repeat(200)}`), (e) => e.code === 'too-long');
   assert.throws(() => readSyntax('a'.repeat(MAX_TEXT_LENGTH + 1)), (e) => e.code === 'too-long');

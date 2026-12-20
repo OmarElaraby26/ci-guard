@@ -27,7 +27,7 @@
 import { parse as unbashParse } from 'unbash';
 
 export const MAX_TEXT_LENGTH = 65536;
-export const MAX_OPENERS = 512;
+export const MAX_OPENERS = 256;
 
 export class SyntaxFail extends Error {
   constructor(code, detail) {
@@ -456,7 +456,7 @@ function operands(op) {
 /** Parse `text` into own node types. Throws SyntaxFail. */
 export function readSyntax(text, limits = { text: MAX_TEXT_LENGTH, openers: MAX_OPENERS }) {
   if (text.length > limits.text) throw new SyntaxFail('too-long', `${text.length} characters`);
-  const openers = (text.match(/[$<>]\(/g) ?? []).length;
+  const openers = (text.match(/[$<>]\(|(?<!<)<<(?!<)/g) ?? []).length;
   if (openers > limits.openers) throw new SyntaxFail('too-long', `${openers} substitution openers ($( <( >()`);
   let root;
   try {
