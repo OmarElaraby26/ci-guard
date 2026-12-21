@@ -39,12 +39,15 @@ async function main() {
   if (token) core.setSecret(token);
   const now = new Date();
   let draft = false;
+  let defaultBranch = '';
   const eventPath = process.env.GITHUB_EVENT_PATH;
   if (eventPath && nodefs.existsSync(eventPath)) {
-    draft = JSON.parse(nodefs.readFileSync(eventPath, 'utf8')).pull_request?.draft === true;
+    const payload = JSON.parse(nodefs.readFileSync(eventPath, 'utf8'));
+    draft = payload.pull_request?.draft === true;
+    defaultBranch = payload.repository?.default_branch ?? '';
   }
   const res = await runGuard({
-    ctx: { event: process.env.GITHUB_EVENT_NAME ?? '', repository: process.env.GITHUB_REPOSITORY ?? '', draft, now },
+    ctx: { event: process.env.GITHUB_EVENT_NAME ?? '', repository: process.env.GITHUB_REPOSITORY ?? '', draft, now, sha: process.env.GITHUB_SHA ?? '', ref: process.env.GITHUB_REF ?? '', defaultBranch },
     inputs: { config: core.getInput('config') || '.github/ci-guard.json', root: core.getInput('root') || '.', usageRead: core.getInput('usage-read') || 'auto' },
     fs: fsPort,
     git: {
@@ -58,6 +61,7 @@ async function main() {
   });
   for (const n of res.notes) (n.level === 'error' ? core.error : core.warning)(n.message);
   for (const [k, v] of Object.entries(res.outputs)) core.setOutput(k, v);
+  if (res.summary) await core.summary.addRaw(res.summary, true).write();
   if (res.failed) core.setFailed(res.failed);
 }
 

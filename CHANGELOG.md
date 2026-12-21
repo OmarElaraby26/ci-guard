@@ -10,6 +10,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- `reuse_pr_run` config key (#19), off by default: a push to the default branch skips the heavy tier when its tree hash equals the merged pull request head's and that head's full run succeeded. The decision and evidence go to the job summary. The guard action bundle is rebuilt.
 - `draft_only` config field (#21): jobs listed in it run on draft pull requests only and are skipped on ready pull requests, `push`, `workflow_dispatch` and `schedule`. A listed job that is not in `jobs` is rejected. The guard action bundle is rebuilt.
 - Claude Code plugin, slice 1 (#5): draft-only PRs, a typed `/ci-guard:approve ready|rerun` approval bound to session, process and head SHA, default-deny of unlisted GitHub API writes, and a backstop against nested sessions and keystroke injection. Allows `gh api` edits of PR and issue title or body, label changes and branch updates (a ready PR needs `/ci-guard:approve update`). Built-in aliases of guarded commands follow the rules of the canonical command. A guarded command inside a loop, a function, or under `watch`, `xargs`, `parallel`, `repeat` or `find -exec` is denied, because one approval covers one execution. Approvals work on Linux only; macOS fails closed.
 

@@ -1,5 +1,6 @@
 import { validateConfig, withDefaults } from '../../core/config.js';
 import { applyBudget, decideJobs, needsBudgetRead } from '../../core/events.js';
+import { decideReuse } from '../../core/reuse.js';
 import { checkPolicy } from '../../core/policy.js';
 import { budgetState, readUsage } from '../../core/usage.js';
 
@@ -9,7 +10,7 @@ const join = (root, rel) => (posix(root) === '.' || posix(root) === '' ? rel : `
 /**
  * The guard action's logic, with every side effect injected.
  * @param {object} d
- * @param {{event: string, repository: string, draft: boolean, now: Date}} d.ctx
+ * @param {{event: string, repository: string, draft: boolean, now: Date, sha?: string, ref?: string, defaultBranch?: string}} d.ctx
  * @param {{config: string, root: string, usageRead?: string}} d.inputs
  * @param {{readText(p: string): string, listDir(p: string): string[], exists(p: string): boolean}} d.fs
  * @param {{diffNames(): string[]}} d.git
@@ -20,7 +21,7 @@ const join = (root, rel) => (posix(root) === '.' || posix(root) === '' ? rel : `
 export async function runGuard({ ctx, inputs, fs, git, http, cache, clock }) {
   const notes = [];
   const note = (level, message) => notes.push({ level, message });
-  const result = (extra) => ({ notes, failed: null, outputs: {}, ...extra });
+  const result = (extra) => ({ notes, failed: null, outputs: {}, summary: '', ...extra });
   const fail = (message) => {
     note('error', message);
     return result({ failed: message });
@@ -99,7 +100,32 @@ export async function runGuard({ ctx, inputs, fs, git, http, cache, clock }) {
       if (state === 'block') note('warning', `CI budget at ${pct} percent (estimated $${usd.toFixed(2)})`);
     }
   }
-  const decision = applyBudget({ config, event: ctx.event, decision: base, state });
+  let decision = applyBudget({ config, event: ctx.event, decision: base, state });
+
+  // 4b. Reuse a green full run of the same tree on the default branch (opt-in)
+  let summary = '';
+  if (config.reuse_pr_run === true && ctx.event === 'push' && ctx.defaultBranch && ctx.ref === `refs/heads/${ctx.defaultBranch}`) {
+    let workflowText = '';
+    try {
+      workflowText = fs.readText(join(inputs.root, config.workflow.file));
+    } catch {
+      // unreadable workflow: decideReuse fails safe
+    }
+    const r = await decideReuse({ http, repository: ctx.repository, sha: ctx.sha, config, workflowText });
+    if (r.skip) {
+      const drop = new Set(r.jobs);
+      decision = { ...decision, jobs: decision.jobs.filter((j) => !drop.has(j)), required: decision.required.filter((j) => !drop.has(j)) };
+    }
+    summary = [
+      `### ci-guard: heavy tier ${r.skip ? 'skipped' : 'runs'}`,
+      `- Decision: ${r.reason}`,
+      `- Pull request: ${r.pr ?? 'none'}`,
+      `- Run ID: ${r.runId ?? 'none'}`,
+      `- Tree hash of ${ctx.sha}: ${r.tree ?? 'unknown'}`,
+      `- Tree hash of the pull request head: ${r.prTree ?? 'unknown'}`,
+      '',
+    ].join('\n');
+  }
   if (decision.budgetSkipped.length) {
     note('warning', `heavy tier skipped: CI budget at or above ${config.budget.block_pct} percent; skipped ${decision.budgetSkipped.join(', ')}`);
   }
@@ -120,6 +146,7 @@ export async function runGuard({ ctx, inputs, fs, git, http, cache, clock }) {
   for (const v of violations) note('error', `P1 rule ${v.rule} (${v.file}): ${v.message}`);
 
   return result({
+    summary,
     failed: violations.length ? `${violations.length} policy violation(s)` : null,
     outputs: {
       jobs: JSON.stringify(decision.jobs),
