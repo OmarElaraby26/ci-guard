@@ -10,7 +10,7 @@ const join = (root, rel) => (posix(root) === '.' || posix(root) === '' ? rel : `
 /**
  * The guard action's logic, with every side effect injected.
  * @param {object} d
- * @param {{event: string, repository: string, draft: boolean, now: Date, sha?: string, ref?: string, defaultBranch?: string}} d.ctx
+ * @param {{event: string, repository: string, draft: boolean, prNumber?: number, headSha?: string, now: Date, sha?: string, ref?: string, defaultBranch?: string}} d.ctx
  * @param {{config: string, root: string, usageRead?: string}} d.inputs
  * @param {{readText(p: string): string, listDir(p: string): string[], exists(p: string): boolean}} d.fs
  * @param {{diffNames(): string[]}} d.git
@@ -42,6 +42,35 @@ export async function runGuard({ ctx, inputs, fs, git, http, cache, clock }) {
   }
   const config = withDefaults(raw);
 
+  // 1b. Current draft state. The event payload is frozen when the event fires, so a run
+  // created for an earlier push can still say draft: true after the PR is ready.
+  // https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request
+  let draft = ctx.draft;
+  let summary = '';
+  if (ctx.event === 'pull_request' && ctx.prNumber) {
+    let pr = null;
+    try {
+      const res = await http.get(`/repos/${ctx.repository}/pulls/${ctx.prNumber}`);
+      if (res.status === 200 && res.json && typeof res.json.draft === 'boolean') pr = res.json;
+      else note('warning', `cannot read pull request ${ctx.prNumber} (HTTP ${res.status}); using the event payload draft state`);
+    } catch (err) {
+      note('warning', `cannot read pull request ${ctx.prNumber} (${err.message}); using the event payload draft state`);
+    }
+    if (pr) {
+      draft = pr.draft;
+      const head = pr.head?.sha ?? '';
+      const stale = Boolean(head && ctx.headSha && head !== ctx.headSha);
+      summary = [
+        '### ci-guard: pull request state',
+        `- Draft state: ${draft ? 'draft' : 'ready'} (event payload: ${ctx.draft ? 'draft' : 'ready'})`,
+        `- Run head: ${ctx.headSha || 'unknown'}`,
+        `- Current head: ${head || 'unknown'}`,
+        ...(stale ? ['- This run is for an older head. A newer push exists, and its run decides the result.'] : []),
+        '',
+      ].join('\n');
+    }
+  }
+
   // 2. Changed files
   let files = [];
   if (ctx.event === 'pull_request') {
@@ -53,13 +82,13 @@ export async function runGuard({ ctx, inputs, fs, git, http, cache, clock }) {
   }
 
   // 3. Event rule
-  const base = decideJobs({ config, event: ctx.event, draft: ctx.draft, files });
+  const base = decideJobs({ config, event: ctx.event, draft, files });
 
   // 4. Budget pre-check
   let usd = null;
   let state = 'unknown';
   let cacheStatus = 'disabled';
-  if (inputs.usageRead === 'always' || needsBudgetRead({ event: ctx.event, draft: ctx.draft })) {
+  if (inputs.usageRead === 'always' || needsBudgetRead({ event: ctx.event, draft })) {
     let entries = {};
     if (cache) {
       try {
@@ -103,7 +132,6 @@ export async function runGuard({ ctx, inputs, fs, git, http, cache, clock }) {
   let decision = applyBudget({ config, event: ctx.event, decision: base, state });
 
   // 4b. Reuse a green full run of the same tree on the default branch (opt-in)
-  let summary = '';
   if (config.reuse_pr_run === true && ctx.event === 'push' && ctx.defaultBranch && ctx.ref === `refs/heads/${ctx.defaultBranch}`) {
     let workflowText = '';
     try {
@@ -116,7 +144,7 @@ export async function runGuard({ ctx, inputs, fs, git, http, cache, clock }) {
       const drop = new Set(r.jobs);
       decision = { ...decision, jobs: decision.jobs.filter((j) => !drop.has(j)), required: decision.required.filter((j) => !drop.has(j)) };
     }
-    summary = [
+    summary += [
       `### ci-guard: heavy tier ${r.skip ? 'skipped' : 'runs'}`,
       `- Decision: ${r.reason}`,
       `- Pull request: ${r.pr ?? 'none'}`,

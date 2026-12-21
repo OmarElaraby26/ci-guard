@@ -83889,6 +83889,31 @@ async function runGuard({ ctx, inputs, fs: fs8, git, http: http3, cache: cache2,
     return result({ failed: "config file is invalid" });
   }
   const config = withDefaults(raw);
+  let draft = ctx.draft;
+  let summary2 = "";
+  if (ctx.event === "pull_request" && ctx.prNumber) {
+    let pr = null;
+    try {
+      const res = await http3.get(`/repos/${ctx.repository}/pulls/${ctx.prNumber}`);
+      if (res.status === 200 && res.json && typeof res.json.draft === "boolean") pr = res.json;
+      else note("warning", `cannot read pull request ${ctx.prNumber} (HTTP ${res.status}); using the event payload draft state`);
+    } catch (err) {
+      note("warning", `cannot read pull request ${ctx.prNumber} (${err.message}); using the event payload draft state`);
+    }
+    if (pr) {
+      draft = pr.draft;
+      const head = pr.head?.sha ?? "";
+      const stale = Boolean(head && ctx.headSha && head !== ctx.headSha);
+      summary2 = [
+        "### ci-guard: pull request state",
+        `- Draft state: ${draft ? "draft" : "ready"} (event payload: ${ctx.draft ? "draft" : "ready"})`,
+        `- Run head: ${ctx.headSha || "unknown"}`,
+        `- Current head: ${head || "unknown"}`,
+        ...stale ? ["- This run is for an older head. A newer push exists, and its run decides the result."] : [],
+        ""
+      ].join("\n");
+    }
+  }
   let files = [];
   if (ctx.event === "pull_request") {
     try {
@@ -83897,11 +83922,11 @@ async function runGuard({ ctx, inputs, fs: fs8, git, http: http3, cache: cache2,
       note("warning", `cannot list changed files (${err.message}); the full job set will run. Check out with fetch-depth 2.`);
     }
   }
-  const base = decideJobs({ config, event: ctx.event, draft: ctx.draft, files });
+  const base = decideJobs({ config, event: ctx.event, draft, files });
   let usd = null;
   let state3 = "unknown";
   let cacheStatus = "disabled";
-  if (inputs.usageRead === "always" || needsBudgetRead({ event: ctx.event, draft: ctx.draft })) {
+  if (inputs.usageRead === "always" || needsBudgetRead({ event: ctx.event, draft })) {
     let entries = {};
     if (cache2) {
       try {
@@ -83943,7 +83968,6 @@ async function runGuard({ ctx, inputs, fs: fs8, git, http: http3, cache: cache2,
     }
   }
   let decision = applyBudget({ config, event: ctx.event, decision: base, state: state3 });
-  let summary2 = "";
   if (config.reuse_pr_run === true && ctx.event === "push" && ctx.defaultBranch && ctx.ref === `refs/heads/${ctx.defaultBranch}`) {
     let workflowText = "";
     try {
@@ -83955,7 +83979,7 @@ async function runGuard({ ctx, inputs, fs: fs8, git, http: http3, cache: cache2,
       const drop = new Set(r.jobs);
       decision = { ...decision, jobs: decision.jobs.filter((j) => !drop.has(j)), required: decision.required.filter((j) => !drop.has(j)) };
     }
-    summary2 = [
+    summary2 += [
       `### ci-guard: heavy tier ${r.skip ? "skipped" : "runs"}`,
       `- Decision: ${r.reason}`,
       `- Pull request: ${r.pr ?? "none"}`,
@@ -84022,14 +84046,18 @@ async function main() {
   const now = /* @__PURE__ */ new Date();
   let draft = false;
   let defaultBranch = "";
+  let prNumber = 0;
+  let headSha = "";
   const eventPath = process.env.GITHUB_EVENT_PATH;
   if (eventPath && import_node_fs2.default.existsSync(eventPath)) {
     const payload = JSON.parse(import_node_fs2.default.readFileSync(eventPath, "utf8"));
     draft = payload.pull_request?.draft === true;
+    prNumber = payload.pull_request?.number ?? 0;
+    headSha = payload.pull_request?.head?.sha ?? "";
     defaultBranch = payload.repository?.default_branch ?? "";
   }
   const res = await runGuard({
-    ctx: { event: process.env.GITHUB_EVENT_NAME ?? "", repository: process.env.GITHUB_REPOSITORY ?? "", draft, now, sha: process.env.GITHUB_SHA ?? "", ref: process.env.GITHUB_REF ?? "", defaultBranch },
+    ctx: { event: process.env.GITHUB_EVENT_NAME ?? "", repository: process.env.GITHUB_REPOSITORY ?? "", draft, prNumber, headSha, now, sha: process.env.GITHUB_SHA ?? "", ref: process.env.GITHUB_REF ?? "", defaultBranch },
     inputs: { config: getInput("config") || ".github/ci-guard.json", root: getInput("root") || ".", usageRead: getInput("usage-read") || "auto" },
     fs: fsPort,
     git: {
