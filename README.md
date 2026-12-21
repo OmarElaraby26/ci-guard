@@ -112,7 +112,7 @@ With `"reuse_pr_run": true`, a `push` to the default branch drops the heavy jobs
 
 - Exactly one merged pull request has the pushed commit as its merge commit.
 - The pushed commit and the pull request head commit have the same tree hash. A squash merge keeps the tree only when the branch was up to date with the base, so trees are compared, not commit SHAs.
-- The latest completed `pull_request` run of the config `workflow.file` on that head commit has every job in `jobs` (except `draft_only`) with the conclusion `success`. The API returns job names, not ids, so each id is mapped to its `name:` in `workflow.file` (the id when unnamed). A matrix job or a name with `${{ }}` is not supported and runs the full set. A skipped, failed or cancelled job, or a fast-tier-only run, runs the full set.
+- The latest completed `pull_request` run of the config `workflow.file` on that head commit has every job of `default_class.jobs` (except `draft_only`) with the conclusion `success`, which is the full set a pull request selects. Only the heavy jobs among them are skipped; any other heavy job still runs. The API returns job names, not ids, so each id is mapped to its `name:` in `workflow.file` (the id when unnamed). A matrix job or a name with `${{ }}` is not supported and runs the full set. A skipped, failed or cancelled job, or a fast-tier-only run, runs the full set.
 
 The decision, pull request number, run ID and both tree hashes go to the job summary. The token needs `contents: read`, `actions: read` and `pull-requests: read`. Endpoints used, from the [GitHub REST API](https://docs.github.com/en/rest):
 

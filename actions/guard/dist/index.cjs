@@ -83714,7 +83714,8 @@ async function decideReuse({ http: http3, repository, sha, config, workflowText 
     const jobs = body2.jobs ?? [];
     if (body2.total_count > jobs.length) return no("the run has more jobs than one page", evidence);
     const draftOnly = new Set(config.draft_only ?? []);
-    for (const id of config.jobs.filter((j) => !draftOnly.has(j))) {
+    const full = config.default_class.jobs.filter((j) => !draftOnly.has(j));
+    for (const id of full) {
       const def = defs[id];
       if (!def) return no(`job "${id}" is not in the workflow file`, evidence);
       const name = def.name ?? id;
@@ -83723,7 +83724,8 @@ async function decideReuse({ http: http3, repository, sha, config, workflowText 
       if (!job) return no(`job "${id}" (name "${name}") is not in that run, so it did not select the full set`, evidence);
       if (job.conclusion !== "success") return no(`job "${id}" concluded ${job.conclusion}`, evidence);
     }
-    return { skip: true, reason: "same tree, full set succeeded on the pull request", ...evidence };
+    const heavy = new Set(config.tiers.heavy);
+    return { skip: true, jobs: full.filter((j) => heavy.has(j)), reason: "same tree, full set succeeded on the pull request", ...evidence };
   } catch (err) {
     return no(`lookup failed: ${err.message}`);
   }
@@ -83950,8 +83952,8 @@ async function runGuard({ ctx, inputs, fs: fs8, git, http: http3, cache: cache2,
     }
     const r = await decideReuse({ http: http3, repository: ctx.repository, sha: ctx.sha, config, workflowText });
     if (r.skip) {
-      const heavy = new Set(config.tiers.heavy);
-      decision = { ...decision, jobs: decision.jobs.filter((j) => !heavy.has(j)), required: decision.required.filter((j) => !heavy.has(j)) };
+      const drop = new Set(r.jobs);
+      decision = { ...decision, jobs: decision.jobs.filter((j) => !drop.has(j)), required: decision.required.filter((j) => !drop.has(j)) };
     }
     summary2 = [
       `### ci-guard: heavy tier ${r.skip ? "skipped" : "runs"}`,

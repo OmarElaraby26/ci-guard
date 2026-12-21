@@ -113,8 +113,8 @@ export async function runGuard({ ctx, inputs, fs, git, http, cache, clock }) {
     }
     const r = await decideReuse({ http, repository: ctx.repository, sha: ctx.sha, config, workflowText });
     if (r.skip) {
-      const heavy = new Set(config.tiers.heavy);
-      decision = { ...decision, jobs: decision.jobs.filter((j) => !heavy.has(j)), required: decision.required.filter((j) => !heavy.has(j)) };
+      const drop = new Set(r.jobs);
+      decision = { ...decision, jobs: decision.jobs.filter((j) => !drop.has(j)), required: decision.required.filter((j) => !drop.has(j)) };
     }
     summary = [
       `### ci-guard: heavy tier ${r.skip ? 'skipped' : 'runs'}`,

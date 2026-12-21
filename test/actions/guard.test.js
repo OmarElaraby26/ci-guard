@@ -301,3 +301,19 @@ test('reuse: job display names that differ from ids are mapped from the workflow
   const matrix = await reuse(ok, { fs: fsWith(wf({ e2e: '${{ matrix.os }}' })) });
   assert.deepEqual(JSON.parse(matrix.outputs.jobs), ['lint', 'test', 'e2e']);
 });
+
+test('reuse: a job outside the full set may be skipped in the PR run, one inside may not', async () => {
+  const mk = () => ({ ...reuseFs, readText: (p) => {
+    const t = reuseFs.readText(p);
+    if (!p.endsWith('ci-guard.json')) return t;
+    const c = JSON.parse(t);
+    return JSON.stringify({ ...c, jobs: [...c.jobs, 'audit'], tiers: { ...c.tiers, heavy: [...c.tiers.heavy, 'audit'] } });
+  } });
+  const wf = 'jobs:\n  lint:\n    name: Lint\n  test:\n    name: Unit tests\n  e2e:\n    name: Backend build\n  audit:\n    name: Dependency audit\n';
+  const fsX = { ...mk(), readText: (p) => (p.endsWith('workflows/ci.yml') ? wf : mk().readText(p)) };
+  const base = { Lint: 'success', 'Unit tests': 'success', 'Backend build': 'success', 'Dependency audit': 'skipped' };
+  const r = await reuse(reuseRoutes({ conclusions: base }), { fs: fsX });
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'audit']);
+  const r2 = await reuse(reuseRoutes({ conclusions: { ...base, 'Unit tests': 'skipped' } }), { fs: fsX });
+  assert.deepEqual(JSON.parse(r2.outputs.jobs), ['lint', 'test', 'e2e', 'audit']);
+});
