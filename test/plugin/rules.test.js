@@ -449,3 +449,31 @@ test('D: a PR or issue edit with -F body=@file reads only the field names, not t
   await denied('gh api -X PATCH repos/o/r/pulls/42 --input missing.json', 'D-api');
   await denied('gh api -X PATCH repos/o/r/pulls/42 -F body=@missing.md -f state=closed', 'D-api');
 });
+
+// ---------------------------------------------------------------- push with ready
+
+test('E-push-ready: a push and a ready or update in one command line is denied', async () => {
+  for (const c of [
+    'git push; gh pr ready 42',
+    'git push && gh pr ready 42',
+    'git push\ngh pr ready 42',
+    'git commit --amend --no-edit; git push --force-with-lease; gh pr ready 42',
+    'gh pr ready 42 && git push',
+    'git -C /work/repo push && gh pr ready 42',
+    'git push && gh pr update-branch 43',
+    'git push && gh api -X PUT repos/o/r/pulls/43/update-branch',
+    'bash -c "git push; gh pr ready 42"',
+  ]) {
+    const r = await run(c);
+    assert.ok(r.codes.includes('E-push-ready'), `${c}: expected E-push-ready, got ${JSON.stringify(r)}`);
+    assert.deepEqual(r.needs, [], c);
+  }
+});
+
+test('E-push-ready: a push alone, and a ready alone, behave as before', async () => {
+  await allowed('git push');
+  await allowed('git status; git push origin HEAD');
+  await allowed('git push && gh run list');
+  assert.deepEqual((await run('gh pr ready 42')).needs, [{ action: 'ready', repo: 'o/r', pr: '42' }]);
+  assert.deepEqual((await run('git status && gh pr ready 42')).needs, [{ action: 'ready', repo: 'o/r', pr: '42' }]);
+});
