@@ -40,14 +40,18 @@ async function main() {
   const now = new Date();
   let draft = false;
   let defaultBranch = '';
+  let prNumber = 0;
+  let headSha = '';
   const eventPath = process.env.GITHUB_EVENT_PATH;
   if (eventPath && nodefs.existsSync(eventPath)) {
     const payload = JSON.parse(nodefs.readFileSync(eventPath, 'utf8'));
     draft = payload.pull_request?.draft === true;
+    prNumber = payload.pull_request?.number ?? 0;
+    headSha = payload.pull_request?.head?.sha ?? '';
     defaultBranch = payload.repository?.default_branch ?? '';
   }
   const res = await runGuard({
-    ctx: { event: process.env.GITHUB_EVENT_NAME ?? '', repository: process.env.GITHUB_REPOSITORY ?? '', draft, now, sha: process.env.GITHUB_SHA ?? '', ref: process.env.GITHUB_REF ?? '', defaultBranch },
+    ctx: { event: process.env.GITHUB_EVENT_NAME ?? '', repository: process.env.GITHUB_REPOSITORY ?? '', draft, prNumber, headSha, now, sha: process.env.GITHUB_SHA ?? '', ref: process.env.GITHUB_REF ?? '', defaultBranch },
     inputs: { config: core.getInput('config') || '.github/ci-guard.json', root: core.getInput('root') || '.', usageRead: core.getInput('usage-read') || 'auto' },
     fs: fsPort,
     git: {

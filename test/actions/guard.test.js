@@ -317,3 +317,28 @@ test('reuse: a job outside the full set may be skipped in the PR run, one inside
   const r2 = await reuse(reuseRoutes({ conclusions: { ...base, 'Unit tests': 'skipped' } }), { fs: fsX });
   assert.deepEqual(JSON.parse(r2.outputs.jobs), ['lint', 'test', 'e2e', 'audit']);
 });
+
+const prApi = (draft, sha) => ({ [`/repos/${REPO}/pulls/9`]: { draft, head: { sha } } });
+const prCtx = (draft, headSha = 'aaa') => ({ prNumber: 9, headSha, draft });
+
+test('payload says draft but the API says ready: the full set runs and the summary notes the newer head', async () => {
+  const r = await go({ ctx: prCtx(true, 'old'), http: recordedHttp({ ...usageRoutes(1), ...prApi(false, 'new') }) });
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'e2e']);
+  assert.match(r.summary, /Draft state: ready \(event payload: draft\)/);
+  assert.match(r.summary, /older head/);
+  assert.match(r.summary, /Current head: new/);
+});
+
+test('payload says ready but the API says draft: the fast tier runs and no usage is read', async () => {
+  const log = [];
+  const r = await go({ ctx: prCtx(false), http: recordedHttp({ ...usageRoutes(1), ...prApi(true, 'aaa') }, log) });
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test']);
+  assert.ok(!log.some((p) => p.includes('/actions/runs')));
+  assert.doesNotMatch(r.summary, /older head/);
+});
+
+test('an unreadable pull request falls back to the payload draft state with a warning', async () => {
+  const r = await go({ ctx: prCtx(true), http: recordedHttp(usageRoutes(1)) });
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test']);
+  assert.match(levels(r, 'warning').join('\n'), /cannot read pull request 9/);
+});

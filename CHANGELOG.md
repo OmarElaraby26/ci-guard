@@ -6,6 +6,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- A ready pull request no longer loses its full-tier run when a push and `ready_for_review` race (#17). The guard reads the draft state and head SHA from the pull request API at run time instead of the event payload, and the summary notes a run for an older head. The guard job needs `pull-requests: read`. The guard action bundle is rebuilt.
 - Plugin: the Bash gate now denies a command the parser cannot read, with `E-unreadable`, before any other rule (#27). It used to allow it. The parser also reports as unreadable what it used to guess: a `$(...)`, `${...}` or process substitution with no closer it can find (the fallback to the first `)` is gone), and an unterminated `"` or `$'...'`. It now finds a command inside `${...}` and `$((...))`, a here-doc body inside `$(...)` no longer ends the substitution, and escaped backticks nest. Plugin version 0.2.1, so a reinstall does not reuse the cached 0.2.0-slice1 build.
 
 ### Added

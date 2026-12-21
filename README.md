@@ -37,6 +37,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       jobs: ${{ steps.guard.outputs.jobs }}
       required: ${{ steps.guard.outputs.required }}
@@ -66,6 +67,8 @@ jobs:
 ```
 
 Also set `on.pull_request.types` to include `opened`, `synchronize`, `reopened` and `ready_for_review`, add the `concurrency` block from the example, and set `timeout-minutes` on every job. The guard's policy test fails the job when any of these is missing.
+
+   The guard reads the pull request's current draft state and head SHA from [`GET /repos/{owner}/{repo}/pulls/{number}`](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request) at run time, not from the event payload. A payload is fixed when the event fires, so a `synchronize` run created after a `ready_for_review` event still says `draft: true` and, with `cancel-in-progress`, would cancel the full-tier run. With the API read, whichever run survives selects the tier for the PR's current state. The job summary shows both states and says when the run's head is older than the PR head. If the API call fails, the guard warns and uses the payload. Give the guard job `pull-requests: read`.
 
 4. Make `ci-ok` the only required status check in branch protection, where your plan allows it.
 5. Open a draft PR to check that the fast tier runs, and that marking it ready runs the full set.
