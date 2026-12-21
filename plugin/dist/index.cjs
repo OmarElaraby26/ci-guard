@@ -1052,6 +1052,7 @@ var HELP_VALUE_FLAGS = {
 async function analyze(commands, ctx) {
   const out = { denies: [], needs: [] };
   let cwd = ctx.cwd;
+  let pushes = false;
   for (const cmd of commands) {
     const name = basename(cmd.argv[0]);
     if (name === "cd" && cmd.argv[1] && !cmd.dyn[1]) {
@@ -1066,6 +1067,7 @@ async function analyze(commands, ctx) {
         )
       );
     }
+    if (name === "git" && isGitPush(cmd.argv)) pushes = true;
     const c = { ...ctx, cwd };
     const needsBefore = out.needs.length;
     try {
@@ -1084,7 +1086,21 @@ async function analyze(commands, ctx) {
       }
     }
   }
+  if (pushes && out.needs.some((n) => n.action === "ready" || n.action === "update")) {
+    out.needs = out.needs.filter((n) => n.action !== "ready" && n.action !== "update");
+    out.denies.push(
+      deny("E-push-ready", "ci-guard: a `git push` and a ready or branch update in one command can apply the approval to a head the owner did not approve. Run the push first, then run the ready or update as a separate command.")
+    );
+  }
   return out;
+}
+function isGitPush(argv) {
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if (["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"].includes(a)) i++;
+    else if (!a.startsWith("-")) return a === "push";
+  }
+  return false;
 }
 var CLAUDE_DENY_FLAGS = /* @__PURE__ */ new Set(["-p", "--print", "-r", "--resume", "-c", "--continue", "--session-id"]);
 var CLAUDE_OK_SUBCOMMANDS = /* @__PURE__ */ new Set(["plugin", "plugins", "mcp", "doctor", "update", "upgrade", "install", "config", "agents", "auth", "setup-token"]);
