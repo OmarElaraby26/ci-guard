@@ -210,3 +210,80 @@ test('a cache save failure is a warning', async () => {
 test('api fixture file is still the shape the tests assume', () => {
   assert.ok(Array.isArray(api.runs.workflow_runs));
 });
+
+// reuse_pr_run (#19)
+const SHA = 'a'.repeat(40);
+const HEAD = 'b'.repeat(40);
+const reuseFs = {
+  ...realFs,
+  readText: (p) => {
+    const t = realFs.readText(p);
+    return p.endsWith('ci-guard.json') ? JSON.stringify({ ...JSON.parse(t), reuse_pr_run: true }) : t;
+  },
+};
+const push = { event: 'push', sha: SHA, ref: 'refs/heads/main', defaultBranch: 'main' };
+const commit = (tree) => ({ commit: { tree: { sha: tree } } });
+function reuseRoutes({ prTree = 'T1', conclusions = { lint: 'success', test: 'success', e2e: 'success' }, runs, pulls } = {}) {
+  const jobs = Object.entries(conclusions).map(([name, conclusion]) => ({ name, conclusion }));
+  return {
+    ...usageRoutes(),
+    [`/repos/${REPO}/commits/${SHA}`]: commit('T1'),
+    [`/repos/${REPO}/commits/${HEAD}`]: commit(prTree),
+    [`/repos/${REPO}/commits/${SHA}/pulls?per_page=100`]: pulls ?? [{ number: 7, merged_at: 'x', merge_commit_sha: SHA, head: { sha: HEAD } }],
+    [`/repos/${REPO}/actions/runs?head_sha=${HEAD}&event=pull_request&status=completed&per_page=100`]: {
+      workflow_runs: runs ?? [{ id: 55, path: '.github/workflows/ci.yml', created_at: '2026-12-12T00:00:00Z', run_number: 3 }],
+    },
+    [`/repos/${REPO}/actions/runs/55/jobs?filter=latest&per_page=100`]: { total_count: jobs.length, jobs },
+  };
+}
+const reuse = (routes, over = {}) => go({ ctx: push, fs: reuseFs, http: recordedHttp(routes), ...over });
+
+test('reuse: equal tree and green full run skip the heavy tier and write evidence', async () => {
+  const r = await reuse(reuseRoutes());
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test']);
+  assert.deepEqual(JSON.parse(r.outputs.required), ['lint', 'test']);
+  assert.match(r.summary, /skipped/);
+  assert.match(r.summary, /Pull request: 7/);
+  assert.match(r.summary, /Run ID: 55/);
+  assert.equal(r.summary.match(/T1/g).length, 2);
+});
+
+test('reuse: different tree runs the full set', async () => {
+  const r = await reuse(reuseRoutes({ prTree: 'T2' }));
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'e2e']);
+  assert.match(r.summary, /differs/);
+});
+
+test('reuse: a fast-tier-only PR run runs the full set', async () => {
+  const r = await reuse(reuseRoutes({ conclusions: { lint: 'success', test: 'success', e2e: 'skipped' } }));
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'e2e']);
+  const r2 = await reuse(reuseRoutes({ conclusions: { lint: 'success', test: 'success' } }));
+  assert.deepEqual(JSON.parse(r2.outputs.jobs), ['lint', 'test', 'e2e']);
+});
+
+test('reuse: a failed or cancelled job runs the full set', async () => {
+  for (const bad of ['failure', 'cancelled']) {
+    const r = await reuse(reuseRoutes({ conclusions: { lint: 'success', test: bad, e2e: 'success' } }));
+    assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'e2e']);
+  }
+});
+
+test('reuse: a failed PR lookup runs the full set', async () => {
+  const routes = reuseRoutes();
+  delete routes[`/repos/${REPO}/commits/${SHA}/pulls?per_page=100`];
+  const r = await reuse(routes);
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test', 'e2e']);
+  assert.equal(r.failed, null);
+  assert.match(r.summary, /lookup failed/);
+});
+
+test('reuse: off by default, and only on the default branch push', async () => {
+  const log = [];
+  const off = await go({ ctx: push, http: recordedHttp(reuseRoutes(), log) });
+  assert.deepEqual(JSON.parse(off.outputs.jobs), ['lint', 'test', 'e2e']);
+  assert.ok(!log.some((p) => p.includes('/pulls')));
+  const other = await reuse(reuseRoutes(), { ctx: { ...push, ref: 'refs/heads/dev' } });
+  assert.deepEqual(JSON.parse(other.outputs.jobs), ['lint', 'test', 'e2e']);
+  const pr = await reuse(reuseRoutes(), { ctx: { event: 'pull_request' } });
+  assert.equal(pr.summary, '');
+});

@@ -99,11 +99,27 @@ The file is `.github/ci-guard.json`. It is validated against [schema/ci-guard.sc
 | `default_class` | yes | `name` and `jobs` for paths no class matches. Unlisted paths run the full set. |
 | `tiers` | yes | `fast` and `heavy` job lists. Drafts run the fast tier. |
 | `draft_only` | no | Job ids that run on draft pull requests only. A ready pull request, `push`, `workflow_dispatch` and `schedule` skip them. Each must be in `jobs`. Example: `"draft_only": ["build"]` when a heavier job covers the build on full runs. |
+| `reuse_pr_run` | no | Default false. When true, a `push` to the default branch skips the heavy tier if the same tree already passed on its pull request. See below. |
 | `max_timeout_minutes` | no | Highest allowed `timeout-minutes` on any job. Default 60. |
 | `require_sha_pins` | no | Require a full SHA on every remote `uses:`. Default true. |
 | `protected_files` | yes | Globs for the config file, workflows and local actions. |
 | `budget` | yes | `amount_usd`, `warn_pct`, `block_pct`; optional `period`, `repos` (not read by the v0.1.0 actions, which count only the current repository; the plugin uses it), `ci_reserve_usd`, `prices_usd_per_minute`, `ci_deadline_seconds`. |
 | `review`, `throwaway_branch_globs`, `allowed_labels`, `mcp_github_servers`, `approvals`, `budget.plugin_*` | no | Read by the plugin layer only (v0.2.0). The v0.1.0 actions accept them and ignore them. |
+
+### Skipping the heavy tier on the default branch
+
+With `"reuse_pr_run": true`, a `push` to the default branch drops the heavy jobs when all of these hold. Any doubt, API error or missing data runs the full set.
+
+- Exactly one merged pull request has the pushed commit as its merge commit.
+- The pushed commit and the pull request head commit have the same tree hash. A squash merge keeps the tree only when the branch was up to date with the base, so trees are compared, not commit SHAs.
+- The latest completed `pull_request` run of the config `workflow.file` on that head commit has every job in `jobs` (except `draft_only`) with the job id as its name and the conclusion `success`. A skipped, failed or cancelled job, or a fast-tier-only run, runs the full set.
+
+The decision, pull request number, run ID and both tree hashes go to the job summary. Jobs need a name equal to their id (do not set `name:` on them). The token needs `contents: read`, `actions: read` and `pull-requests: read`. Endpoints used, from the [GitHub REST API](https://docs.github.com/en/rest):
+
+- [List pull requests associated with a commit](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit): `GET /repos/{owner}/{repo}/commits/{sha}/pulls`
+- [Get a commit](https://docs.github.com/en/rest/commits/commits#get-a-commit): `GET /repos/{owner}/{repo}/commits/{sha}`
+- [List workflow runs for a repository](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository): `GET /repos/{owner}/{repo}/actions/runs?head_sha=&event=pull_request&status=completed`
+- [List jobs for a workflow run](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run): `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest`
 
 Glob rules: `*` matches within one path segment, `**/` matches zero or more directories, a bare `**` matches anything, and the rest is literal.
 

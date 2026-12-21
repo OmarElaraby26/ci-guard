@@ -44110,6 +44110,7 @@ var Summary = class {
   }
 };
 var _summary = new Summary();
+var summary = _summary;
 
 // node_modules/@actions/core/lib/platform.js
 var import_os2 = __toESM(require("os"), 1);
@@ -83330,6 +83331,7 @@ var ci_guard_schema_default = {
     },
     draft_only: { type: "array", uniqueItems: true, items: { $ref: "#/$defs/jobId" } },
     max_timeout_minutes: { type: "integer", minimum: 1, maximum: 360, default: 60 },
+    reuse_pr_run: { type: "boolean", default: false },
     require_sha_pins: { type: "boolean", default: true },
     protected_files: { type: "array", minItems: 1, items: { $ref: "#/$defs/glob" } },
     budget: {
@@ -83685,6 +83687,42 @@ function applyBudget({ config, event, decision, state: state3 }) {
   };
 }
 
+// src/core/reuse.js
+async function decideReuse({ http: http3, repository, sha, config }) {
+  const get = async (path11) => {
+    const res = await http3.get(path11);
+    if (res.status !== 200 || !res.json) throw new Error(`${path11} returned ${res.status}`);
+    return res.json;
+  };
+  const no = (reason, extra = {}) => ({ skip: false, reason, ...extra });
+  try {
+    const repo = `/repos/${repository}`;
+    const tree = (await get(`${repo}/commits/${sha}`)).commit?.tree?.sha;
+    const prs = (await get(`${repo}/commits/${sha}/pulls?per_page=100`)).filter((p) => p.merged_at && p.merge_commit_sha === sha);
+    if (prs.length !== 1) return no(`${prs.length} merged pull requests match this commit, need exactly 1`, { tree });
+    const pr = prs[0];
+    const prTree = (await get(`${repo}/commits/${pr.head.sha}`)).commit?.tree?.sha;
+    const evidence = { tree, prTree, pr: pr.number };
+    if (!tree || tree !== prTree) return no("tree hash differs from the pull request head", evidence);
+    const runs = (await get(`${repo}/actions/runs?head_sha=${pr.head.sha}&event=pull_request&status=completed&per_page=100`)).workflow_runs ?? [];
+    const run = runs.filter((r) => String(r.path ?? "").split("@")[0] === config.workflow.file).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.run_number - a.run_number)[0];
+    if (!run) return no("no completed pull request run of the workflow on the head commit", evidence);
+    evidence.runId = run.id;
+    const body2 = await get(`${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`);
+    const jobs = body2.jobs ?? [];
+    if (body2.total_count > jobs.length) return no("the run has more jobs than one page", evidence);
+    const draftOnly = new Set(config.draft_only ?? []);
+    for (const id of config.jobs.filter((j) => !draftOnly.has(j))) {
+      const job = jobs.find((j) => j.name === id);
+      if (!job) return no(`job "${id}" is not in that run, so it did not select the full set`, evidence);
+      if (job.conclusion !== "success") return no(`job "${id}" concluded ${job.conclusion}`, evidence);
+    }
+    return { skip: true, reason: "same tree, full set succeeded on the pull request", ...evidence };
+  } catch (err) {
+    return no(`lookup failed: ${err.message}`);
+  }
+}
+
 // src/core/policy.js
 var import_yaml = __toESM(require_dist4(), 1);
 var ACTION_REPO = "OmarElaraby26/ci-guard";
@@ -83825,7 +83863,7 @@ var join7 = (root, rel) => posix(root) === "." || posix(root) === "" ? rel : `${
 async function runGuard({ ctx, inputs, fs: fs8, git, http: http3, cache: cache2, clock }) {
   const notes = [];
   const note = (level, message) => notes.push({ level, message });
-  const result = (extra) => ({ notes, failed: null, outputs: {}, ...extra });
+  const result = (extra) => ({ notes, failed: null, outputs: {}, summary: "", ...extra });
   const fail = (message) => {
     note("error", message);
     return result({ failed: message });
@@ -83896,7 +83934,24 @@ async function runGuard({ ctx, inputs, fs: fs8, git, http: http3, cache: cache2,
       if (state3 === "block") note("warning", `CI budget at ${pct} percent (estimated $${usd.toFixed(2)})`);
     }
   }
-  const decision = applyBudget({ config, event: ctx.event, decision: base, state: state3 });
+  let decision = applyBudget({ config, event: ctx.event, decision: base, state: state3 });
+  let summary2 = "";
+  if (config.reuse_pr_run === true && ctx.event === "push" && ctx.defaultBranch && ctx.ref === `refs/heads/${ctx.defaultBranch}`) {
+    const r = await decideReuse({ http: http3, repository: ctx.repository, sha: ctx.sha, config });
+    if (r.skip) {
+      const heavy = new Set(config.tiers.heavy);
+      decision = { ...decision, jobs: decision.jobs.filter((j) => !heavy.has(j)), required: decision.required.filter((j) => !heavy.has(j)) };
+    }
+    summary2 = [
+      `### ci-guard: heavy tier ${r.skip ? "skipped" : "runs"}`,
+      `- Decision: ${r.reason}`,
+      `- Pull request: ${r.pr ?? "none"}`,
+      `- Run ID: ${r.runId ?? "none"}`,
+      `- Tree hash of ${ctx.sha}: ${r.tree ?? "unknown"}`,
+      `- Tree hash of the pull request head: ${r.prTree ?? "unknown"}`,
+      ""
+    ].join("\n");
+  }
   if (decision.budgetSkipped.length) {
     note("warning", `heavy tier skipped: CI budget at or above ${config.budget.block_pct} percent; skipped ${decision.budgetSkipped.join(", ")}`);
   }
@@ -83907,6 +83962,7 @@ async function runGuard({ ctx, inputs, fs: fs8, git, http: http3, cache: cache2,
   const violations = checkPolicy({ config, workflows, localActionPaths, configPath });
   for (const v of violations) note("error", `P1 rule ${v.rule} (${v.file}): ${v.message}`);
   return result({
+    summary: summary2,
     failed: violations.length ? `${violations.length} policy violation(s)` : null,
     outputs: {
       jobs: JSON.stringify(decision.jobs),
@@ -83952,12 +84008,15 @@ async function main() {
   if (token) setSecret(token);
   const now = /* @__PURE__ */ new Date();
   let draft = false;
+  let defaultBranch = "";
   const eventPath = process.env.GITHUB_EVENT_PATH;
   if (eventPath && import_node_fs2.default.existsSync(eventPath)) {
-    draft = JSON.parse(import_node_fs2.default.readFileSync(eventPath, "utf8")).pull_request?.draft === true;
+    const payload = JSON.parse(import_node_fs2.default.readFileSync(eventPath, "utf8"));
+    draft = payload.pull_request?.draft === true;
+    defaultBranch = payload.repository?.default_branch ?? "";
   }
   const res = await runGuard({
-    ctx: { event: process.env.GITHUB_EVENT_NAME ?? "", repository: process.env.GITHUB_REPOSITORY ?? "", draft, now },
+    ctx: { event: process.env.GITHUB_EVENT_NAME ?? "", repository: process.env.GITHUB_REPOSITORY ?? "", draft, now, sha: process.env.GITHUB_SHA ?? "", ref: process.env.GITHUB_REF ?? "", defaultBranch },
     inputs: { config: getInput("config") || ".github/ci-guard.json", root: getInput("root") || ".", usageRead: getInput("usage-read") || "auto" },
     fs: fsPort,
     git: {
@@ -83968,6 +84027,7 @@ async function main() {
   });
   for (const n of res.notes) (n.level === "error" ? error : warning)(n.message);
   for (const [k, v] of Object.entries(res.outputs)) setOutput(k, v);
+  if (res.summary) await summary.addRaw(res.summary, true).write();
   if (res.failed) setFailed(res.failed);
 }
 main().catch((err) => setFailed(err instanceof Error ? err.message : String(err)));
