@@ -19883,9 +19883,9 @@ var require_minimatch = __commonJS({
         throw new TypeError("pattern is too long");
       }
     };
-    Minimatch2.prototype.parse = parse3;
+    Minimatch2.prototype.parse = parse4;
     var SUBPARSE = {};
-    function parse3(pattern, isSub) {
+    function parse4(pattern, isSub) {
       assertValidPattern(pattern);
       var options = this.options;
       if (pattern === "**") {
@@ -20862,7 +20862,7 @@ var require_parse2 = __commonJS({
   "node_modules/semver/functions/parse.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
-    var parse3 = (version3, options, throwErrors = false) => {
+    var parse4 = (version3, options, throwErrors = false) => {
       if (version3 instanceof SemVer) {
         return version3;
       }
@@ -20875,7 +20875,7 @@ var require_parse2 = __commonJS({
         throw er;
       }
     };
-    module2.exports = parse3;
+    module2.exports = parse4;
   }
 });
 
@@ -20883,9 +20883,9 @@ var require_parse2 = __commonJS({
 var require_valid = __commonJS({
   "node_modules/semver/functions/valid.js"(exports2, module2) {
     "use strict";
-    var parse3 = require_parse2();
+    var parse4 = require_parse2();
     var valid = (version3, options) => {
-      const v = parse3(version3, options);
+      const v = parse4(version3, options);
       return v ? v.version : null;
     };
     module2.exports = valid;
@@ -20896,9 +20896,9 @@ var require_valid = __commonJS({
 var require_clean = __commonJS({
   "node_modules/semver/functions/clean.js"(exports2, module2) {
     "use strict";
-    var parse3 = require_parse2();
+    var parse4 = require_parse2();
     var clean2 = (version3, options) => {
-      const s = parse3(version3.trim().replace(/^[=v]+/, ""), options);
+      const s = parse4(version3.trim().replace(/^[=v]+/, ""), options);
       return s ? s.version : null;
     };
     module2.exports = clean2;
@@ -20933,10 +20933,10 @@ var require_inc = __commonJS({
 var require_diff = __commonJS({
   "node_modules/semver/functions/diff.js"(exports2, module2) {
     "use strict";
-    var parse3 = require_parse2();
+    var parse4 = require_parse2();
     var diff = (version1, version22) => {
-      const v1 = parse3(version1, null, true);
-      const v2 = parse3(version22, null, true);
+      const v1 = parse4(version1, null, true);
+      const v2 = parse4(version22, null, true);
       const comparison = v1.compare(v2);
       if (comparison === 0) {
         return null;
@@ -21007,9 +21007,9 @@ var require_patch = __commonJS({
 var require_prerelease = __commonJS({
   "node_modules/semver/functions/prerelease.js"(exports2, module2) {
     "use strict";
-    var parse3 = require_parse2();
+    var parse4 = require_parse2();
     var prerelease = (version3, options) => {
-      const parsed = parse3(version3, options);
+      const parsed = parse4(version3, options);
       return parsed && parsed.prerelease.length ? parsed.prerelease : null;
     };
     module2.exports = prerelease;
@@ -21195,7 +21195,7 @@ var require_coerce = __commonJS({
   "node_modules/semver/functions/coerce.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
-    var parse3 = require_parse2();
+    var parse4 = require_parse2();
     var { safeRe: re, t } = require_re();
     var coerce = (version3, options) => {
       if (version3 instanceof SemVer) {
@@ -21230,7 +21230,7 @@ var require_coerce = __commonJS({
       const patch = match2[4] || "0";
       const prerelease = options.includePrerelease && match2[5] ? `-${match2[5]}` : "";
       const build = options.includePrerelease && match2[6] ? `+${match2[6]}` : "";
-      return parse3(`${major}.${minor}.${patch}${prerelease}${build}`, options);
+      return parse4(`${major}.${minor}.${patch}${prerelease}${build}`, options);
     };
     module2.exports = coerce;
   }
@@ -21240,7 +21240,7 @@ var require_coerce = __commonJS({
 var require_truncate = __commonJS({
   "node_modules/semver/functions/truncate.js"(exports2, module2) {
     "use strict";
-    var parse3 = require_parse2();
+    var parse4 = require_parse2();
     var constants4 = require_constants6();
     var SemVer = require_semver();
     var truncate = (version3, truncation, options) => {
@@ -21252,7 +21252,7 @@ var require_truncate = __commonJS({
     };
     var cloneInputVersion = (version3, options) => {
       const versionStringToParse = version3 instanceof SemVer ? version3.version : version3;
-      return parse3(versionStringToParse, options);
+      return parse4(versionStringToParse, options);
     };
     var doTruncation = (version3, truncation) => {
       if (isPrerelease(truncation)) {
@@ -22487,7 +22487,7 @@ var require_semver2 = __commonJS({
     var constants4 = require_constants6();
     var SemVer = require_semver();
     var identifiers = require_identifiers();
-    var parse3 = require_parse2();
+    var parse4 = require_parse2();
     var valid = require_valid();
     var clean2 = require_clean();
     var inc = require_inc();
@@ -22526,7 +22526,7 @@ var require_semver2 = __commonJS({
     var simplifyRange = require_simplify();
     var subset = require_subset();
     module2.exports = {
-      parse: parse3,
+      parse: parse4,
       valid,
       clean: clean2,
       inc,
@@ -22589,7 +22589,7 @@ var require_ms = __commonJS({
       options = options || {};
       var type = typeof val;
       if (type === "string" && val.length > 0) {
-        return parse3(val);
+        return parse4(val);
       } else if (type === "number" && isFinite(val)) {
         return options.long ? fmtLong(val) : fmtShort(val);
       }
@@ -22597,7 +22597,7 @@ var require_ms = __commonJS({
         "val is not a non-empty string or a valid number. val=" + JSON.stringify(val)
       );
     };
-    function parse3(str) {
+    function parse4(str) {
       str = String(str);
       if (str.length > 100) {
         return;
@@ -31994,7 +31994,7 @@ var require_fast_uri = __commonJS({
         normalizeString(uri, options);
       } else if (typeof uri === "object") {
         uri = /** @type {T} */
-        parse3(serialize(uri, options), options);
+        parse4(serialize(uri, options), options);
       }
       return uri;
     }
@@ -32037,8 +32037,8 @@ var require_fast_uri = __commonJS({
     function resolveComponent(base, relative3, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
-        base = parse3(serialize(base, options), options);
-        relative3 = parse3(serialize(relative3, options), options);
+        base = parse4(serialize(base, options), options);
+        relative3 = parse4(serialize(relative3, options), options);
       }
       options = options || {};
       if (!options.tolerant && relative3.scheme) {
@@ -32356,7 +32356,7 @@ var require_fast_uri = __commonJS({
       }
       return { parsed, malformedAuthorityOrPort, malformedPercentEncoding, malformedSchemeSpecific, malformedHost, malformedScheme };
     }
-    function parse3(uri, opts) {
+    function parse4(uri, opts) {
       return parseWithStatus(uri, opts).parsed;
     }
     function normalizeString(uri, opts) {
@@ -32393,7 +32393,7 @@ var require_fast_uri = __commonJS({
       resolveComponent,
       equal,
       serialize,
-      parse: parse3
+      parse: parse4
     };
     module2.exports = fastUri;
     module2.exports.default = fastUri;
@@ -42866,7 +42866,7 @@ var require_public_api = __commonJS({
       }
       return doc;
     }
-    function parse3(src, reviver, options) {
+    function parse4(src, reviver, options) {
       let _reviver = void 0;
       if (typeof reviver === "function") {
         _reviver = reviver;
@@ -42907,7 +42907,7 @@ var require_public_api = __commonJS({
         return value.toString(options);
       return new Document.Document(value, _replacer, options).toString(options);
     }
-    exports2.parse = parse3;
+    exports2.parse = parse4;
     exports2.parseAllDocuments = parseAllDocuments;
     exports2.parseDocument = parseDocument;
     exports2.stringify = stringify;
@@ -83688,7 +83688,8 @@ function applyBudget({ config, event, decision, state: state3 }) {
 }
 
 // src/core/reuse.js
-async function decideReuse({ http: http3, repository, sha, config }) {
+var import_yaml = __toESM(require_dist4(), 1);
+async function decideReuse({ http: http3, repository, sha, config, workflowText }) {
   const get = async (path11) => {
     const res = await http3.get(path11);
     if (res.status !== 200 || !res.json) throw new Error(`${path11} returned ${res.status}`);
@@ -83696,6 +83697,7 @@ async function decideReuse({ http: http3, repository, sha, config }) {
   };
   const no = (reason, extra = {}) => ({ skip: false, reason, ...extra });
   try {
+    const defs = (0, import_yaml.parse)(workflowText)?.jobs ?? {};
     const repo = `/repos/${repository}`;
     const tree = (await get(`${repo}/commits/${sha}`)).commit?.tree?.sha;
     const prs = (await get(`${repo}/commits/${sha}/pulls?per_page=100`)).filter((p) => p.merged_at && p.merge_commit_sha === sha);
@@ -83713,8 +83715,12 @@ async function decideReuse({ http: http3, repository, sha, config }) {
     if (body2.total_count > jobs.length) return no("the run has more jobs than one page", evidence);
     const draftOnly = new Set(config.draft_only ?? []);
     for (const id of config.jobs.filter((j) => !draftOnly.has(j))) {
-      const job = jobs.find((j) => j.name === id);
-      if (!job) return no(`job "${id}" is not in that run, so it did not select the full set`, evidence);
+      const def = defs[id];
+      if (!def) return no(`job "${id}" is not in the workflow file`, evidence);
+      const name = def.name ?? id;
+      if (def.strategy?.matrix || typeof name !== "string" || name.includes("${{")) return no(`job "${id}" is a matrix or expression-named job; not supported`, evidence);
+      const job = jobs.find((j) => j.name === name);
+      if (!job) return no(`job "${id}" (name "${name}") is not in that run, so it did not select the full set`, evidence);
       if (job.conclusion !== "success") return no(`job "${id}" concluded ${job.conclusion}`, evidence);
     }
     return { skip: true, reason: "same tree, full set succeeded on the pull request", ...evidence };
@@ -83724,7 +83730,7 @@ async function decideReuse({ http: http3, repository, sha, config }) {
 }
 
 // src/core/policy.js
-var import_yaml = __toESM(require_dist4(), 1);
+var import_yaml2 = __toESM(require_dist4(), 1);
 var ACTION_REPO = "OmarElaraby26/ci-guard";
 var SHA_RE = /^[0-9a-f]{40}$/;
 var PR_TYPES = ["opened", "synchronize", "reopened", "ready_for_review"];
@@ -83754,7 +83760,7 @@ function checkPolicy({ config, workflows, localActionPaths = [], configPath = ".
   const parsed = [];
   for (const wf of workflows) {
     try {
-      const doc = (0, import_yaml.parse)(wf.text);
+      const doc = (0, import_yaml2.parse)(wf.text);
       if (!isObj(doc)) throw new Error("not a mapping");
       parsed.push({ file: wf.file, doc });
     } catch (err) {
@@ -83937,7 +83943,12 @@ async function runGuard({ ctx, inputs, fs: fs8, git, http: http3, cache: cache2,
   let decision = applyBudget({ config, event: ctx.event, decision: base, state: state3 });
   let summary2 = "";
   if (config.reuse_pr_run === true && ctx.event === "push" && ctx.defaultBranch && ctx.ref === `refs/heads/${ctx.defaultBranch}`) {
-    const r = await decideReuse({ http: http3, repository: ctx.repository, sha: ctx.sha, config });
+    let workflowText = "";
+    try {
+      workflowText = fs8.readText(join7(inputs.root, config.workflow.file));
+    } catch {
+    }
+    const r = await decideReuse({ http: http3, repository: ctx.repository, sha: ctx.sha, config, workflowText });
     if (r.skip) {
       const heavy = new Set(config.tiers.heavy);
       decision = { ...decision, jobs: decision.jobs.filter((j) => !heavy.has(j)), required: decision.required.filter((j) => !heavy.has(j)) };

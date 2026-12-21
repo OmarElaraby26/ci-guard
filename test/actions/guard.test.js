@@ -287,3 +287,17 @@ test('reuse: off by default, and only on the default branch push', async () => {
   const pr = await reuse(reuseRoutes(), { ctx: { event: 'pull_request' } });
   assert.equal(pr.summary, '');
 });
+
+test('reuse: job display names that differ from ids are mapped from the workflow file', async () => {
+  const names = { lint: 'Lint', test: 'Unit tests', e2e: 'Backend build' };
+  const wf = (extra = {}) => 'jobs:\n' + Object.keys(names).map((id) => `  ${id}:\n    name: ${extra[id] ?? names[id]}\n`).join('');
+  const fsWith = (text) => ({ ...reuseFs, readText: (p) => (p.endsWith('workflows/ci.yml') ? text : reuseFs.readText(p)) });
+  const conc = (o) => Object.fromEntries(Object.entries(names).map(([id, n]) => [n, o[id] ?? 'success']));
+  const ok = reuseRoutes({ conclusions: conc({}) });
+  const r = await reuse(ok, { fs: fsWith(wf()) });
+  assert.deepEqual(JSON.parse(r.outputs.jobs), ['lint', 'test']);
+  const skipped = await reuse(reuseRoutes({ conclusions: conc({ e2e: 'skipped' }) }), { fs: fsWith(wf()) });
+  assert.deepEqual(JSON.parse(skipped.outputs.jobs), ['lint', 'test', 'e2e']);
+  const matrix = await reuse(ok, { fs: fsWith(wf({ e2e: '${{ matrix.os }}' })) });
+  assert.deepEqual(JSON.parse(matrix.outputs.jobs), ['lint', 'test', 'e2e']);
+});

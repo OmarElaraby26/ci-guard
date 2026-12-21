@@ -105,7 +105,13 @@ export async function runGuard({ ctx, inputs, fs, git, http, cache, clock }) {
   // 4b. Reuse a green full run of the same tree on the default branch (opt-in)
   let summary = '';
   if (config.reuse_pr_run === true && ctx.event === 'push' && ctx.defaultBranch && ctx.ref === `refs/heads/${ctx.defaultBranch}`) {
-    const r = await decideReuse({ http, repository: ctx.repository, sha: ctx.sha, config });
+    let workflowText = '';
+    try {
+      workflowText = fs.readText(join(inputs.root, config.workflow.file));
+    } catch {
+      // unreadable workflow: decideReuse fails safe
+    }
+    const r = await decideReuse({ http, repository: ctx.repository, sha: ctx.sha, config, workflowText });
     if (r.skip) {
       const heavy = new Set(config.tiers.heavy);
       decision = { ...decision, jobs: decision.jobs.filter((j) => !heavy.has(j)), required: decision.required.filter((j) => !heavy.has(j)) };
