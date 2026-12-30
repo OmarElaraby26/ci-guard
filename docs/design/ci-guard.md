@@ -17,7 +17,9 @@ The review signal is a reviewer verdict that the plugin records itself. It needs
 
 The #10 amendment changed sections 7.2, 10.1, 10.2, 10.3, 10.4, 10.5, 12, 13, 16, 17 and 18, and added ADR-0002. The Solution Architect approved it, and the repository owner accepted the keystroke-injection residual on 2026-12-13.
 
-Next action: build task T8 (process binding, section 18). The rest of the plugin build follows it.
+Build state: the actions and the first plugin slice (#5) are released in v0.2.0. The slice includes process binding on Linux. On macOS, approvals fail closed.
+
+Next action: choose the next plugin slice from the parts of section 10 that are not built (#5).
 
 The #10 amendment follows the payload verification of #3 ([verification](../verification/claude-code-payloads.md), added by PR #9). That verification showed that a menu answer cannot prove a human chose it. Human approvals are now a typed plugin command (section 10.5).
 

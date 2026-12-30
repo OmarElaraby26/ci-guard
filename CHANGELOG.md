@@ -10,7 +10,7 @@ This release adds the first slice of the Claude Code plugin and two optional con
 
 To update from v0.1.1, add `pull-requests: read` to the permissions of the guard job. Without it, the guard may not be able to read the draft state. It then warns and uses the event payload, as before.
 
-The plugin has its own version. This release contains plugin version 0.2.2.
+The plugin has its own version. This release contains plugin version 0.2.2. The plugin entries under "Fixed" correct faults in unreleased builds. v0.1.1 did not contain the plugin.
 
 ### Added
 
