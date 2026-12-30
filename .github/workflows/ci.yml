@@ -29,7 +29,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
-      - run: npm audit --audit-level=moderate
+      # High, not moderate (#44): a moderate advisory without a patched version blocked every pull request.
+      # npm still lists moderate advisories in this step's log.
+      - run: npm audit --audit-level=high
       - name: dist matches a fresh build
         run: |
           npm run build
