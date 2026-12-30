@@ -1,25 +1,25 @@
 # ci-guard
 
-A CI usage guard for GitHub Actions. It cuts wasted runner minutes with two JavaScript actions and one config file, and it is independent of any agent framework.
+A CI usage guard for GitHub Actions. It cuts wasted runner minutes with two JavaScript actions and one config file, and it is independent of any agent framework. An optional Claude Code plugin adds rules for AI agents.
 
-Release: v0.1.0, the actions layer. The Claude Code plugin layer is planned for v0.2.0. The design is in [docs/design/ci-guard.md](docs/design/ci-guard.md).
+Release: v0.2.0, the actions layer and the first slice of the Claude Code plugin. The changes are in the [changelog](CHANGELOG.md). The design is in [docs/design/ci-guard.md](docs/design/ci-guard.md).
 
 ## What each layer enforces
 
 | Layer | Enforces | Cannot enforce |
 |-------|----------|----------------|
 | L0 provider limit | Spend never exceeds the plan. GitHub blocks Actions when the included usage is spent and no payment method exists. | Waste before the limit. CI stops for everyone at the limit. |
-| L1 CI policy (this release) | Superseded runs cancel. Docs-only changes run lint only. Drafts run the fast tier. Heavy jobs run on ready PRs. A policy test checks the workflow. `ci-ok` fails when a required job did not succeed. A budget pre-check drops the heavy tier near the limit. | A PR that edits the workflow, the config and the action pin together. A merge: the actions do not block one. |
+| L1 CI policy | Superseded runs cancel. Docs-only changes run lint only. Drafts run the fast tier. Heavy jobs run on ready PRs. A policy test checks the workflow. `ci-ok` fails when a required job did not succeed. A budget pre-check drops the heavy tier near the limit. | A PR that edits the workflow, the config and the action pin together. A merge: the actions do not block one. |
 | L2 merge block | No merge unless `ci-ok` passed. Use branch protection. | Not available on a private repository without a paid plan. |
 | L3 git pre-push hook | Local checks before push. Guidance only. | `git push --no-verify`, or a clone without the hook. |
-| L4 Claude Code plugin | Slice 1 (see below): draft-only PRs, typed approval for ready and re-runs, default-deny of unlisted GitHub API writes. | The rest, planned for v0.2.0. |
+| L4 Claude Code plugin | Slice 1 (see below): draft-only PRs, typed approval for ready and re-runs, default-deny of unlisted GitHub API writes. | Merges, `git push` and a recorded reviewer verdict. They are not built. |
 
 Known limits of the L1 budget pre-check:
 
 - It is an estimate, not a billing total. It uses GitHub's per-job round-up rule and the prices in your config.
 - Only GitHub-hosted runner minutes count. A job counts when one of its `labels` is a standard GitHub-hosted label: `ubuntu-*`, `windows-*` or `macos-*` ([GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)). The jobs API documents `labels` but no field that marks a runner as GitHub-hosted ([workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs)). GitHub does not bill self-hosted runners ([Actions billing](https://docs.github.com/en/billing/managing-billing-for-your-products/managing-billing-for-github-actions/about-billing-for-github-actions)). A job on a `self-hosted` label uses the `self-hosted` price (default 0). A job on any other label, such as a third-party runner, is excluded from the estimate and its labels appear in the guard warning. The estimate never prices an unknown runner.
 - The warning appears when the guard reads the job. Later runs reuse the cached cost, so they do not repeat it.
-- The actions read usage for the current repository only (`budget.repos` is not used in v0.1.0). A repository token reads only its own repository. The included usage is account-wide, so set `budget.ci_reserve_usd` to cover your other private repositories.
+- The actions read usage for the current repository only (`budget.repos` is not used). A repository token reads only its own repository. The included usage is account-wide, so set `budget.ci_reserve_usd` to cover your other private repositories.
 - A human can merge a PR in the web UI when `ci-ok` is green with the heavy tier skipped.
 - A failed or slow usage read runs every job. L0 is the hard stop.
 
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@<full sha> # vX
         with: { fetch-depth: 2, persist-credentials: false }
       - id: guard
-        uses: OmarElaraby26/ci-guard/actions/guard@<v0.1.0 commit sha> # v0.1.0
+        uses: OmarElaraby26/ci-guard/actions/guard@<v0.2.0 commit sha> # v0.2.0
 
   test:
     needs: guard
@@ -59,7 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: OmarElaraby26/ci-guard/actions/summary@<v0.1.0 commit sha> # v0.1.0
+      - uses: OmarElaraby26/ci-guard/actions/summary@<v0.2.0 commit sha> # v0.2.0
         with:
           needs: ${{ toJSON(needs) }}
           required: ${{ needs.guard.outputs.required }}
@@ -75,7 +75,7 @@ Also set `on.pull_request.types` to include `opened`, `synchronize`, `reopened` 
 
 ### Pin by commit SHA
 
-Pin ci-guard by the full 40-character commit SHA of the release tag, with the tag in a comment. The policy test rejects a tag or a branch when `require_sha_pins` is true. Find the SHA with `git ls-remote https://github.com/OmarElaraby26/ci-guard v0.1.0`.
+Pin ci-guard by the full 40-character commit SHA of the release tag, with the tag in a comment. The policy test rejects a tag or a branch when `require_sha_pins` is true. Find the SHA with `git ls-remote https://github.com/OmarElaraby26/ci-guard v0.2.0`.
 
 To keep pins current, enable Dependabot for the `github-actions` ecosystem in the consumer repository. It updates the SHA and the version comment together.
 
@@ -106,8 +106,8 @@ The file is `.github/ci-guard.json`. It is validated against [schema/ci-guard.sc
 | `max_timeout_minutes` | no | Highest allowed `timeout-minutes` on any job. Default 60. |
 | `require_sha_pins` | no | Require a full SHA on every remote `uses:`. Default true. |
 | `protected_files` | yes | Globs for the config file, workflows and local actions. |
-| `budget` | yes | `amount_usd`, `warn_pct`, `block_pct`; optional `period`, `repos` (not read by the v0.1.0 actions, which count only the current repository; the plugin uses it), `ci_reserve_usd`, `prices_usd_per_minute`, `ci_deadline_seconds`. |
-| `review`, `throwaway_branch_globs`, `allowed_labels`, `mcp_github_servers`, `approvals`, `budget.plugin_*` | no | Read by the plugin layer only (v0.2.0). The v0.1.0 actions accept them and ignore them. |
+| `budget` | yes | `amount_usd`, `warn_pct`, `block_pct`; optional `period`, `repos` (accepted but not read; the actions count only the current repository), `ci_reserve_usd`, `prices_usd_per_minute`, `ci_deadline_seconds`. |
+| `review`, `throwaway_branch_globs`, `allowed_labels`, `mcp_github_servers`, `approvals`, `budget.plugin_*` | no | Reserved for later plugin slices. The actions accept them and ignore them, and the plugin does not read the config yet. |
 
 ### Skipping the heavy tier on the default branch
 
@@ -143,13 +143,12 @@ Node 24 is required.
 
 ## Claude Code plugin (slice 1)
 
-A first slice of the L4 layer, ahead of v0.2.0. It needs Claude Code, Node.js 24 and the GitHub CLI `gh` (logged in). It has no other dependency. It exists because full runs started by marking PRs ready and by re-runs can use a monthly Actions allowance in days, and nothing on the agent side gated them.
+The first slice of the L4 layer. It needs Claude Code, Node.js 24 and the GitHub CLI `gh` (logged in). It has no other dependency. It exists because full runs started by marking PRs ready and by re-runs can use a monthly Actions allowance in days, and nothing on the agent side gated them.
 
-Install from a clone (local marketplace), or from GitHub once this is merged:
+Install from GitHub, or from a clone (local marketplace):
 
 ```sh
-claude plugin validate ./plugin
-claude plugin marketplace add ./path/to/ci-guard      # or: OmarElaraby26/ci-guard
+claude plugin marketplace add OmarElaraby26/ci-guard      # or: ./path/to/ci-guard
 claude plugin install ci-guard@ci-guard
 ```
 
@@ -188,7 +187,7 @@ State lives in `${CLAUDE_PLUGIN_DATA}` (`approvals/` and `approvals.log`).
 - The record files are on the same disk as the model. A forged record is a backstop case only: the Bash gate denies text that names the data folder, and an edit gate protects the plugin and data folders. A script that builds the path at run time escapes both.
 - The command parser is a backstop. A wrapper it does not model, a variable-built command name, a script that calls `gh` or the API itself, and the GitHub MCP tools are not seen.
 - The rules apply to every repository the command targets. The opt-in guarded-repository state, the budget rule B, the recorded reviewer verdict, the merge gate, the `git push` rules, the dispatch and throwaway-push rules and `allowed_labels` are not in slice 1. A merge call through `gh api` is denied because it is not on the allow list, while `gh pr merge` and `git push` are not gated yet. A label add or remove through `gh api` (REST) is allowed for every label, because `allowed_labels` is not built yet. A repository whose workflows run on `pull_request: labeled` stays exposed to a full run started by an agent label. The GraphQL label mutations are denied.
-- A command the parser cannot read is denied with `E-unreadable` before any other rule (fail closed): an unterminated quote, backtick, `$(`, `${`, `<(` or `>(`, a here-doc delimiter that holds a space (`<<'EO F'`), a `case` that has no `esac` the scan can find, a here-doc with no terminator inside `$(...)`, and `sh -c` nesting deeper than 6. The reason says to split the command or run a script file. The parser is hand written and is not a full shell grammar, so it can also mis-read a valid but unusual command as unreadable. That is an over-deny, not an allow. Accepted: `$((...))` that holds a word list is read as a subshell as well as arithmetic, and inside backticks only the escapes `\``, `\\` and `\$` are removed. A replacement parser is tracked in #30.
+- A command the parser cannot read is denied with `E-unreadable` before any other rule (fail closed): an unterminated quote, backtick, `$(`, `${`, `<(` or `>(`, a here-doc delimiter that holds a space (`<<'EO F'`), a `case` that has no `esac` the scan can find, a here-doc with no terminator inside `$(...)`, and `sh -c` nesting deeper than 6. The reason says to split the command or run a script file. The parser is hand written and is not a full shell grammar, so it can also mis-read a valid but unusual command as unreadable. That is an over-deny, not an allow. Accepted: `$((...))` that holds a word list is read as a subshell as well as arithmetic, and inside backticks only the escapes `\``, `\\` and `\$` are removed.
 - A `git push` and a `gh pr ready` or branch update (`gh pr update-branch`, REST or GraphQL form) in one command line is denied with `E-push-ready`. The approval is checked against the head read before the command runs, and the push could move it. Push first, then run the ready or update as a separate command.
 - A guarded command (`gh pr ready`, `gh pr update-branch`, `gh run rerun` and the REST and GraphQL forms) that can run more than once from one check is denied with `E-repeat`, because one approval covers one execution. That covers `for`, `while`, `until` and `select` loops, function bodies, `watch`, `xargs`, `parallel`, `repeat` and `find -exec`. A single backgrounded command runs once and is allowed. Run the command once, as its own command.
 - Command text fed to a shell on stdin (`echo 'gh pr ready 42' | sh`, `bash <<< '...'`, a here-doc, `sh < <(echo ...)`) is read by the gate when the text is a literal: a here-string, a here-doc with a quoted or `$`-free body, a literal `echo` or `printf`, or a `cat` of one of those. The text is checked like `sh -c` text, so the ready and re-run approvals and `E-repeat` apply. Any other stdin source for a shell is denied with `E-stdin`: a file (`sh < f`), `cat f | sh`, `curl ... | sh`, a variable, a command substitution, a descriptor (`<&3`), an unquoted here-doc that uses `$`, a backtick or a backslash, a `printf` or `echo` text with a backslash (only the `\n` of a `printf` format is read, with `%s` as the one conversion), a script operand that is not a proven file (an absolute path outside `/dev`, `/proc` and `/sys`, with no expansion, `~` or `..`) when the shell has a live stdin that is not a literal, or when the command line opens another input descriptor (`3<`, `<(...)`, `exec <`), a `coproc` in any form, or an `exec` with an input redirect anywhere in the command line. The last two make every stdin-reading shell in that command unknown, even after a subshell that would have ended the redirect. A script operand with no stdin and no other input descriptor is a file, as for any command: `source ~/.venv/bin/activate`, `bash ../x.sh` and `sh "$script"` pass. Accepted over-denies: `cat data | sh script.sh` and `sh script.sh < input.txt` (use an absolute path). A group, loop or subshell fed on stdin passes its source to the shells inside it, so `... | while read l; do eval "$l"; done` is denied with `E-stdin`. A shell that does not read commands from stdin (`sh -c '...'`, `sh script.sh`) and the other pipes (`| jq`, `| grep`) are not affected. Run the command as its own command, or as `sh -c '...'` text.
