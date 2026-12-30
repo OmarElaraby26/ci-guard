@@ -49,9 +49,10 @@ Each remote action in the workflow is pinned to a commit SHA.
 GitHub reviewed advisory GHSA-2gwh-2hvc-7qgh (moderate) on 2026-12-22. It covers `@actions/glob` 0.5.0 to 0.7.0, which `@actions/cache` 6.2.0 brings in, and it has no patched version. The audit step then failed on every pull request.
 
 - The affected function receives only folder paths of the runner, so pull request content cannot reach it.
-- `@actions/cache` 6.3.0 keeps the advisory and adds two moderate ones. `@actions/cache` 4.1.0 and a forced `@actions/glob` 0.4.0 each bring two high advisories.
+- `@actions/cache` 6.3.0 keeps the advisory and adds two moderate ones. `@actions/cache` 4.1.0 brings two high advisories.
+- Forcing `@actions/glob` 0.4.0 with an override, followed by `npm audit fix`, gives a clean audit. It is rejected because the affected function in 0.4.0 is identical to the one in 0.6.1. The override would hide the flaw, not fix it.
 
-Decision: keep `@actions/cache` 6.2.0 and run `npm audit --audit-level=high`. A new moderate advisory no longer blocks a pull request, so a person must read the audit log to see it. Go back to `moderate` when a patched version exists.
+Decision: keep `@actions/cache` 6.2.0 and run `npm audit --audit-level=high`. A new moderate advisory no longer blocks a pull request, so a person must read the audit log to see it. Go back to `moderate` when a release contains the upstream fix ([actions/toolkit#2057](https://github.com/actions/toolkit/pull/2057)).
 
 ## Artifacts
 
