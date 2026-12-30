@@ -25,6 +25,10 @@ The plugin has its own version. This release contains plugin version 0.2.2.
 - Plugin: the Bash gate now denies a command the parser cannot read, with `E-unreadable`, before any other rule (#27). It used to allow it. The parser also reports as unreadable what it used to guess: a `$(...)`, `${...}` or process substitution with no closer it can find (the fallback to the first `)` is gone), and an unterminated `"` or `$'...'`. It now finds a command inside `${...}` and `$((...))`, a here-doc body inside `$(...)` no longer ends the substitution, and escaped backticks nest. Plugin version 0.2.1, so a reinstall does not reuse the cached 0.2.0-slice1 build.
 - Plugin: the Bash gate now checks command text that a shell reads on stdin, such as `echo '...' | sh`, a here-string or a here-doc (#22). Literal text follows the same rules as `sh -c` text. A shell that reads any other stdin source is denied with `E-stdin`.
 
+### Changed
+
+- This repository's own CI fails its dependency audit on high and critical advisories only (#44). Consumers do not run this step.
+
 ## [0.1.1] - 2026-12-13
 
 ### Fixed
